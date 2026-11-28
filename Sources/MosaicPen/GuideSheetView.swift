@@ -1,5 +1,6 @@
 import AppKit
 import MosaicCore
+import KeyboardShortcuts
 import SwiftUI
 
 struct GuideSheetView: View {
@@ -32,6 +33,17 @@ struct GuideSheetView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 14) {
+                GuideRow(
+                    symbol: "camera.viewfinder",
+                    title: "截图（全局快捷键）",
+                    detail: "任何软件里按快捷键即可冻结屏幕，拖选区域或单击窗口；选好后可直接用画笔 (P)、箭头 (A，拖动或点两下再右键确认)、马赛克 (M) 快速标注。回车或双击复制到剪贴板，E 送来精修，⌘S 保存，Esc 取消。关闭窗口后常驻菜单栏，不占 Dock。",
+                    keycaps: [
+                        KeyboardShortcuts.getShortcut(for: .screenshot)?.description ?? "未设置",
+                        "↩",
+                        "E"
+                    ]
+                )
+
                 GuideRow(
                     symbol: "photo.on.rectangle.angled",
                     title: "导入与粘贴",
@@ -76,6 +88,15 @@ struct GuideSheetView: View {
                 )
 
                 GuideRow(
+                    symbol: "arrow.down.right.and.arrow.up.left",
+                    title: "智能压缩",
+                    detail: "自动判断是界面截图还是照片：截图保持清晰的无损 PNG（颜色少时换调色板），照片选出看不出差别的最低 JPEG 质量；还可一键缩小一半，直接复制去发消息。",
+                    keycaps: [
+                        shortcutStore.combo(for: .smartCompress).displayString
+                    ]
+                )
+
+                GuideRow(
                     symbol: "square.and.arrow.up",
                     title: "单张与批量导出",
                     detail: "导出单张后自动切到下一张未处理图片，也支持一键批量导出。PDF 导出为只含图像的 PDF，被遮住的文字不会留在文件里；也可只导出当前页为 PNG / JPEG。",
@@ -86,7 +107,7 @@ struct GuideSheetView: View {
                 )
             }
 
-            Text("提示：跳过或关闭后，可随时在左上角菜单栏「猫猫藏藏 → 使用说明与快捷键」再次查看，或在「设置… (⌘,)」中自定义按键（仅应用内生效，不抢占系统快捷键）。")
+            Text("提示：跳过或关闭后，可随时在左上角菜单栏「猫猫藏藏 → 使用说明与快捷键」再次查看，或在「设置… (⌘,)」中自定义按键（除截图外都只在应用内生效）。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

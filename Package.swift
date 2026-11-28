@@ -17,13 +17,19 @@ let package = Package(
             targets: ["CatHide"]
         )
     ],
+    dependencies: [
+        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "3.1.0")
+    ],
     targets: [
         .target(
             name: "MosaicCore"
         ),
         .executableTarget(
             name: "CatHide",
-            dependencies: ["MosaicCore"],
+            dependencies: [
+                "MosaicCore",
+                .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")
+            ],
             path: "Sources/MosaicPen"
         ),
         .testTarget(

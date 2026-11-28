@@ -1,5 +1,6 @@
 import AppKit
 import MosaicCore
+import KeyboardShortcuts
 import SwiftUI
 
 extension ShortcutCombo {
@@ -91,9 +92,9 @@ struct ShortcutSettingsView: View {
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("应用内快捷键（不会抢占全局/其他软件快捷键）")
+                    Text("快捷键")
                         .font(.callout.weight(.semibold))
-                    Text("所有快捷键仅在猫猫藏藏窗口处于前台时生效。点击右侧按键即可重新录制，按 Esc 取消。")
+                    Text("只有「截图」是全局快捷键，任何软件在前台都能用；其余快捷键只在猫猫藏藏窗口处于前台时生效。点击右侧按键即可重新录制，按 Esc 取消。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -121,6 +122,8 @@ struct ShortcutSettingsView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
+                    ScreenshotSettingsSection()
+
                     VStack(alignment: .leading, spacing: 8) {
                         Text("隐私与导出")
                             .font(.caption.weight(.semibold))
@@ -305,6 +308,103 @@ struct ShortcutSettingsView: View {
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
+        }
+    }
+}
+
+/// 截图与后台: global shortcut, menu bar, login item, permission.
+private struct ScreenshotSettingsSection: View {
+    @AppStorage(ResidentMode.key) private var resident = true
+    @State private var launchAtLogin = ResidentMode.launchesAtLogin
+    @State private var loginError: String?
+    @State private var hasPermission = ScreenCapture.hasPermission
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("截图与后台")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("截图快捷键（全局）")
+                            .font(.system(size: 13))
+                        Text("拖选区域或点选窗口；↩ 复制，E 修图，⌘S 保存，Esc 取消")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    KeyboardShortcuts.Recorder(for: .screenshot)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+
+                Divider().padding(.leading, 12)
+
+                Toggle(isOn: $resident) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("关闭窗口后常驻菜单栏")
+                            .font(.system(size: 13))
+                        Text("关闭窗口后不退出，Dock 里不显示，随时按快捷键截图")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+
+                Divider().padding(.leading, 12)
+
+                Toggle(isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { on in
+                        loginError = ResidentMode.setLaunchesAtLogin(on)
+                        launchAtLogin = ResidentMode.launchesAtLogin
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("开机自动启动")
+                            .font(.system(size: 13))
+                        Text(loginError.map { "设置失败：\($0)" } ?? "登录后安静地待在菜单栏，不弹出窗口")
+                            .font(.caption)
+                            .foregroundStyle(loginError == nil ? Color.secondary : Color.orange)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+
+                Divider().padding(.leading, 12)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("屏幕录制权限")
+                            .font(.system(size: 13))
+                        Text(hasPermission ? "已允许" : "未允许：截图前需要在系统设置里打开，打开后重新启动猫猫藏藏")
+                            .font(.caption)
+                            .foregroundStyle(hasPermission ? Color.green : Color.orange)
+                    }
+                    Spacer()
+                    if !hasPermission {
+                        Button("打开系统设置") {
+                            ScreenCapture.requestPermission()
+                            ScreenCapture.openPermissionSettings()
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            }
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+            )
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            hasPermission = ScreenCapture.hasPermission
+            launchAtLogin = ResidentMode.launchesAtLogin
         }
     }
 }

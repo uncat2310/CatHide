@@ -4,6 +4,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @State private var showCompressSheet = false
     @Bindable var state: MosaicDocumentState
     var shortcutStore: ShortcutStore
     @Environment(\.colorScheme) private var colorScheme
@@ -227,6 +230,15 @@ struct ContentView: View {
                         .disabled(state.isCropping)
                         .help("导出图片 (\(shortcutStore.combo(for: .exportCurrent).displayString))")
                     }
+
+                    Button {
+                        showCompressSheet = true
+                    } label: {
+                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                            .accessibilityLabel("智能压缩")
+                    }
+                    .disabled(state.isCropping)
+                    .help("智能压缩：自动选格式和质量，复制或保存更小的图片 (\(shortcutStore.combo(for: .smartCompress).displayString))")
                 }
 
                 ToolbarItem(placement: .principal) {
@@ -410,7 +422,9 @@ struct ContentView: View {
                 await performUpdateCheck()
             }
         }
+        .modifier(SmartCompressHost(state: state, isPresented: $showCompressSheet))
         .onAppear {
+            registerWindowActions()
             state.pdfPasswordProvider = { name, wrongBefore in
                 PDFPasswordPrompt.ask(fileName: name, wrongBefore: wrongBefore)
             }
@@ -702,6 +716,18 @@ struct ContentView: View {
             }
         }
         .animation(.easeOut(duration: 0.16), value: isDropTargeted)
+    }
+
+    /// Fallback for when the menu bar icon is off (it normally registers these).
+    private func registerWindowActions() {
+        let open = openWindow
+        let settings = openSettings
+        if AppDelegate.openMainWindowAction == nil {
+            AppDelegate.openMainWindowAction = { open(id: "main") }
+        }
+        if AppDelegate.openSettingsAction == nil {
+            AppDelegate.openSettingsAction = { settings() }
+        }
     }
 
     private func openImagePanel() {

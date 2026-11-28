@@ -84,6 +84,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
     case removeCurrentImage
     case closeToHome
     case exportCurrent
+    case smartCompress
     case batchExport
 
     case undo
@@ -114,6 +115,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         case .removeCurrentImage: "从列表移除当前项"
         case .closeToHome: "关闭图片并返回主界面"
         case .exportCurrent: "导出当前文件"
+        case .smartCompress: "智能压缩"
         case .batchExport: "批量导出已打码文件"
         case .undo: "撤销"
         case .redo: "重做"
@@ -133,7 +135,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         switch self {
         case .toolMosaic, .toolRectangle, .toolEraser, .toggleCrop, .autoDetect, .brushSmaller, .brushLarger:
             .tools
-        case .openImage, .removeCurrentImage, .closeToHome, .exportCurrent, .batchExport:
+        case .openImage, .removeCurrentImage, .closeToHome, .exportCurrent, .smartCompress, .batchExport:
             .file
         case .undo, .redo, .clearAll, .copyResult, .pasteImage:
             .edit
@@ -155,6 +157,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         case .removeCurrentImage: ShortcutCombo(key: "delete", modifiers: .command)
         case .closeToHome: ShortcutCombo(key: "w", modifiers: [.command, .shift])
         case .exportCurrent: ShortcutCombo(key: "s", modifiers: .command)
+        case .smartCompress: ShortcutCombo(key: "s", modifiers: [.command, .option])
         case .batchExport: ShortcutCombo(key: "s", modifiers: [.command, .shift])
         case .undo: ShortcutCombo(key: "z", modifiers: .command)
         case .redo: ShortcutCombo(key: "z", modifiers: [.command, .shift])

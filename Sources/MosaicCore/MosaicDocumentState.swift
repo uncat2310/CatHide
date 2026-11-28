@@ -380,6 +380,30 @@ public final class MosaicDocumentState {
         applyPreparedEntry(entry, item: item)
     }
 
+    /// After saving a compressed copy, the item counts as exported.
+    public func markCurrentExported() {
+        if queue.indices.contains(currentIndex) {
+            queue[currentIndex].isExported = true
+        }
+    }
+
+    /// A screenshot sent to the editor: added after the current list instead of replacing it.
+    public func openCapturedImage(_ image: CGImage, fileName: String) {
+        guard hasImage else {
+            loadImage(image, fileName: fileName)
+            return
+        }
+        let item = MosaicQueueItem(
+            sourceURL: nil,
+            fileName: fileName,
+            granularity: granularity,
+            effectStyle: effectStyle,
+            inMemoryImage: image,
+            thumbnail: MosaicRenderer.makeThumbnail(from: image)
+        )
+        appendQueueItems([item])
+    }
+
     private func startThumbnailGeneration() {
         let itemsSnapshot = queue.enumerated().compactMap { index, item -> (Int, UUID, URL?, CGImage?, PDFPageRef?)? in
             if item.thumbnail != nil { return nil }

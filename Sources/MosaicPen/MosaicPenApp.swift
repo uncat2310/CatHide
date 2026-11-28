@@ -11,17 +11,51 @@ extension Notification.Name {
     static let catHideZoomOut = Notification.Name("CatHide.zoomOut")
     static let catHideShowGuide = Notification.Name("CatHide.showGuide")
     static let catHideCheckUpdates = Notification.Name("CatHide.checkUpdates")
+    static let catHideSmartCompress = Notification.Name("CatHide.smartCompress")
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var documentState: MosaicDocumentState?
     static var pendingURLs: [URL] = []
+    /// Screenshots sent to the editor before its window existed.
+    static var pendingCaptures: [(CGImage, String)] = []
+    /// Set by the main window's view; reopens the window after it was closed.
+    static var openMainWindowAction: (() -> Void)?
+
+    private var windowCloseObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+        let launchedAtLogin = Self.wasLaunchedAsLoginItem()
+        NSApp.setActivationPolicy(launchedAtLogin ? .accessory : .regular)
         applyStoredAppearance()
-        NSApp.activate(ignoringOtherApps: true)
+        ScreenshotController.shared.installShortcut()
+        ScreenCapture.warmUp()
+        windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: nil, queue: .main
+        ) { note in
+            let window = note.object as? NSWindow
+            MainActor.assumeIsolated {
+                guard let window else { return }
+                Self.windowWillClose(window)
+            }
+        }
+        if launchedAtLogin {
+            // Start quietly in the menu bar.
+            DispatchQueue.main.async {
+                for window in NSApp.windows where Self.isMainWindow(window) {
+                    window.close()
+                }
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            // SwiftUI may restore the window as closed; a normal launch should always show it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if !Self.isMainWindowVisible {
+                    Self.showMainWindow()
+                }
+            }
+        }
     }
 
     func applyStoredAppearance() {
@@ -32,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
+        Self.showMainWindow()
         if let state = Self.documentState {
             if state.hasImage {
                 state.appendImages(from: urls)
@@ -44,13 +79,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !ResidentMode.isEnabled
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            Self.showMainWindow()
+        }
+        return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        ScreenshotOutput.removeTemporaryFiles()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let state = Self.documentState, state.hasUnsavedChanges else {
             return .terminateNow
         }
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "还有 \(state.unsavedCount) 张已编辑图片尚未导出"
         alert.informativeText = "退出后未导出的打码或裁剪修改将会丢失。"
@@ -58,6 +105,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "仍然退出")
         alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    // MARK: - Window and background mode
+
+    static func isMainWindow(_ window: NSWindow) -> Bool {
+        window.identifier?.rawValue.hasPrefix("main") == true
+    }
+
+    static var isMainWindowVisible: Bool {
+        NSApp.windows.contains { isMainWindow($0) && $0.isVisible }
+    }
+
+    static func showMainWindow() {
+        NSApp.setActivationPolicy(.regular)
+        if let window = NSApp.windows.first(where: { isMainWindow($0) }), window.isVisible || window.isMiniaturized {
+            window.deminiaturize(nil)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindowAction?()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Set by the main window's view (SwiftUI's openSettings); a fallback for the menu item.
+    static var openSettingsAction: (() -> Void)?
+
+    /// Opens 设置… the same way the app menu's ⌘, item does. The old
+    /// `showSettingsWindow:` action is ignored by current macOS.
+    static func showSettings() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            if let openSettingsAction {
+                openSettingsAction()
+            } else if let appMenu = NSApp.mainMenu?.items.first?.submenu,
+                      let index = appMenu.items.firstIndex(where: { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command }) {
+                appMenu.performActionForItem(at: index)
+            } else {
+                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+            }
+            // The window can open behind other apps while the app was in the background.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first { isSettingsWindow($0) && $0.isVisible }?.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    static func isSettingsWindow(_ window: NSWindow) -> Bool {
+        window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
+    }
+
+    static func openInEditor(_ image: CGImage, fileName: String) {
+        showMainWindow()
+        if let state = documentState {
+            state.openCapturedImage(image, fileName: fileName)
+        } else {
+            pendingCaptures.append((image, fileName))
+        }
+    }
+
+    /// Closing the window is a pause, not an end: the open images and their edits stay as they
+    /// are for when the window comes back (only ⌘Q asks about unexported edits). With the last
+    /// window gone the app leaves the Dock and waits in the menu bar.
+    private static func windowWillClose(_ closing: NSWindow) {
+        guard ResidentMode.isEnabled, closing.styleMask.contains(.titled) else { return }
+        DispatchQueue.main.async {
+            let others = NSApp.windows.contains {
+                $0 !== closing && $0.isVisible && $0.level == .normal && $0.styleMask.contains(.titled)
+            }
+            if !others {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
+    }
+
+    private static func wasLaunchedAsLoginItem() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        return event.eventID == kAEOpenApplication
+            && event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
     }
 }
 
@@ -67,6 +194,7 @@ struct CatHideApp: App {
     @AppStorage("catHide.appearance") private var appearanceRawValue = AppAppearance.system.rawValue
     @State private var state = MosaicDocumentState()
     @State private var shortcutStore = ShortcutStore()
+    @AppStorage(ResidentMode.key) private var residentInMenuBar = true
 
     private func isActionDisabled(_ action: AppShortcutAction, baseDisabled: Bool = false) -> Bool {
         if baseDisabled { return true }
@@ -96,6 +224,10 @@ struct CatHideApp: App {
                         AppDelegate.pendingURLs.removeAll()
                         state.loadImages(from: urls)
                     }
+                    for (image, name) in AppDelegate.pendingCaptures {
+                        state.openCapturedImage(image, fileName: name)
+                    }
+                    AppDelegate.pendingCaptures.removeAll()
                 }
                 .onChange(of: appearanceRawValue) { _, newValue in
                     Self.applyAppearance(AppAppearance(rawValue: newValue) ?? .system)
@@ -124,6 +256,12 @@ struct CatHideApp: App {
             }
 
             CommandGroup(replacing: .newItem) {
+                Button("截图") {
+                    ScreenshotController.shared.start()
+                }
+
+                Divider()
+
                 Button("打开文件或文件夹…") {
                     NotificationCenter.default.post(name: .catHideOpenImage, object: nil)
                 }
@@ -149,6 +287,12 @@ struct CatHideApp: App {
                 }
                 .applyShortcut(shortcutStore.combo(for: .exportCurrent))
                 .disabled(isActionDisabled(.exportCurrent, baseDisabled: !state.hasImage || state.isCropping))
+
+                Button("智能压缩…") {
+                    NotificationCenter.default.post(name: .catHideSmartCompress, object: nil)
+                }
+                .applyShortcut(shortcutStore.combo(for: .smartCompress))
+                .disabled(isActionDisabled(.smartCompress, baseDisabled: !state.hasImage || state.isCropping))
 
                 Button("批量导出已打码文件…") {
                     NotificationCenter.default.post(name: .catHideBatchExport, object: nil)
@@ -314,6 +458,14 @@ struct CatHideApp: App {
 
         Settings {
             ShortcutSettingsView(state: state, store: shortcutStore)
+        }
+
+        // Read-only on purpose: SwiftUI writes back to this binding while it sets the item up,
+        // and writing to the App's own storage re-runs the whole App body in a loop.
+        MenuBarExtra(isInserted: Binding(get: { residentInMenuBar }, set: { _ in })) {
+            MenuBarMenu()
+        } label: {
+            MenuBarLabel()
         }
     }
 }
