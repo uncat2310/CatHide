@@ -45,6 +45,12 @@ mkdir -p "$BUILD_BUNDLE/Contents/Resources/en.lproj"
 cp "$BIN_PATH" "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME"
 cp "$ICNS_PATH" "$BUILD_BUNDLE/Contents/Resources/AppIcon.icns"
 
+# SwiftPM resource bundles of dependencies (KeyboardShortcuts' localisations) go in Resources,
+# where Bundle.module looks for them inside an app.
+for RES_BUNDLE in "$(dirname "$BIN_PATH")"/*.bundle; do
+    [[ -d "$RES_BUNDLE" ]] && ditto "$RES_BUNDLE" "$BUILD_BUNDLE/Contents/Resources/$(basename "$RES_BUNDLE")"
+done
+
 SDK_VER="$(xcrun --show-sdk-version)"
 echo "==> Setting Mach-O SDK version to $SDK_VER for native Liquid Glass..."
 xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME" "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME"
@@ -86,9 +92,9 @@ cat > "$BUILD_BUNDLE/Contents/Info.plist" << 'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundleVersion</key>
-    <string>3</string>
+    <string>4</string>
     <key>CatHideGitHubRepo</key>
     <string>uncat2310/CatHide</string>
     <key>LSHasLocalizedDisplayName</key>
@@ -97,6 +103,8 @@ cat > "$BUILD_BUNDLE/Contents/Info.plist" << 'PLIST'
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>截图时需要读取屏幕画面，截图只保存在本机。</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -117,8 +125,18 @@ cat > "$BUILD_BUNDLE/Contents/Info.plist" << 'PLIST'
 </plist>
 PLIST
 
-echo "==> Codesigning bundle..."
-codesign --force --deep --sign - "$BUILD_BUNDLE"
+# A fixed local certificate keeps the signature's identity the same on every build, so macOS
+# keeps the Screen Recording permission. Without it the build falls back to ad-hoc signing,
+# and the permission has to be granted again after each rebuild.
+SIGN_NAME="${CATHIDE_SIGN_IDENTITY:-CatHide Local Signing}"
+SIGN_ID="$(security find-identity -p codesigning 2>/dev/null | awk -v n="\"$SIGN_NAME\"" 'index($0, n) {print $2; exit}')"
+if [[ -n "$SIGN_ID" ]]; then
+    echo "==> Codesigning bundle with \"$SIGN_NAME\"..."
+    codesign --force --deep --sign "$SIGN_ID" "$BUILD_BUNDLE"
+else
+    echo "==> Codesigning bundle (ad-hoc; Screen Recording permission resets after each rebuild)..."
+    codesign --force --deep --sign - "$BUILD_BUNDLE"
+fi
 
 echo "==> Installing to $INSTALL_BUNDLE..."
 rm -rf "$INSTALL_BUNDLE"
