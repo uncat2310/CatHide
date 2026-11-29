@@ -21,10 +21,16 @@ if [[ ! -d "$TARGET_APP_DIR" || ! -w "$TARGET_APP_DIR" ]]; then
     exit 1
 fi
 
-echo "==> Running release build..."
-swift build -c release
+# CATHIDE_UNIVERSAL=1 builds one binary for both Apple Silicon and Intel (for releases).
+ARCH_FLAGS=()
+if [[ "${CATHIDE_UNIVERSAL:-0}" == "1" ]]; then
+    ARCH_FLAGS=(--arch arm64 --arch x86_64)
+fi
 
-BIN_PATH="$(swift build -c release --show-bin-path)/$BIN_NAME"
+echo "==> Running release build..."
+swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+
+BIN_PATH="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)/$BIN_NAME"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Error: compiled binary not found at $BIN_PATH" >&2
     exit 1
