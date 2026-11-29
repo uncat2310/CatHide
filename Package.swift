@@ -32,6 +32,10 @@ let package = Package(
             ],
             path: "Sources/MosaicPen"
         ),
+        .executableTarget(
+            name: "CatHideOCR",
+            dependencies: ["MosaicCore"]
+        ),
         .testTarget(
             name: "MosaicCoreTests",
             dependencies: ["MosaicCore"]

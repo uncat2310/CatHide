@@ -273,7 +273,7 @@ final class CanvasInteractiveView: NSView {
 
     private let topOverlayInset: CGFloat = 54
     private var bottomOverlayInset: CGFloat {
-        (state.isMultiImageMode && !state.isCropping) ? 162 : 74
+        (state.isMultiImageMode && !state.isCropping) ? 168 : 74
     }
 
     private var openViewportSize: CGSize {
@@ -599,6 +599,13 @@ final class CanvasInteractiveView: NSView {
                 } else {
                     cgContext.draw(baseImage, in: fullDrawRect)
                 }
+                if let activeStroke, activeStroke.isAnnotation {
+                    // The line being drawn, straight onto the screen in view points.
+                    cgContext.saveGState()
+                    cgContext.translateBy(x: fullDrawRect.minX, y: fullDrawRect.minY)
+                    MosaicRenderer.drawAnnotation(activeStroke, into: cgContext, scale: displayScale)
+                    cgContext.restoreGState()
+                }
             }
             cgContext.restoreGState()
         }
@@ -617,7 +624,7 @@ final class CanvasInteractiveView: NSView {
             }
         } else if let selectionRectPixel = activeSelectionRectPixel {
             drawSelectionOverlay(pixelRect: selectionRectPixel, imageRect: imageRect, displayScale: displayScale)
-        } else if state.tool != .rectangle,
+        } else if state.tool == .mosaic || state.tool == .eraser,
                   state.busyMessage == nil,
                   !state.isComparingOriginal,
                   !state.isPointerOverFloatingControls,
@@ -941,6 +948,20 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
+        if state.tool.isAnnotation {
+            guard rect.insetBy(dx: -4, dy: -4).contains(location) else { return }
+            let pixel = clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
+            activeStroke = MosaicStroke(
+                tool: state.tool,
+                diameter: state.inkWidthInOriginalPixels,
+                points: [pixel],
+                color: state.inkColor
+            )
+            cachedActiveStrokeMask = nil
+            needsDisplay = true
+            return
+        }
+
         let brushRadiusView = max(4, (state.brushDiameterInOriginalPixels * displayScale) / 2.0)
 
         guard rect.insetBy(dx: -brushRadiusView, dy: -brushRadiusView).contains(location) else {
@@ -977,6 +998,16 @@ final class CanvasInteractiveView: NSView {
             ).union(brushCursorDirtyRect(at: hoverPoint, displayScale: displayScale))
             setNeedsDisplay(dirty)
         }
+    }
+
+    /// Pen and arrow stay inside the visible (cropped) part of the picture.
+    private func clampedPixel(at location: CGPoint, imageRect: CGRect, displayScale: CGFloat, original: CGImage) -> CGPoint {
+        let raw = viewPointToOriginalPixel(location, imageRect: imageRect, displayScale: displayScale)
+        let visible = activeVisiblePixelRect(for: original)
+        return CGPoint(
+            x: max(visible.minX, min(visible.maxX, raw.x)),
+            y: max(visible.minY, min(visible.maxY, raw.y))
+        )
     }
 
     private func sourceImage(for stroke: MosaicStroke, previewOriginal: CGImage) -> CGImage? {
@@ -1069,6 +1100,24 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
+        if var stroke = activeStroke, stroke.isAnnotation, let first = stroke.points.first,
+           let original = state.originalImage {
+            let rect = currentImageRect()
+            let displayScale = effectiveDisplayScale()
+            let pixel = clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
+            if stroke.tool == .arrow {
+                stroke.points = [first, pixel]
+            } else if let last = stroke.points.last,
+                      hypot(pixel.x - last.x, pixel.y - last.y) >= 0.75 / max(0.1, displayScale) {
+                stroke.points.append(pixel)
+            } else {
+                return
+            }
+            activeStroke = stroke
+            needsDisplay = true
+            return
+        }
+
         guard var stroke = activeStroke, let previousPoint = stroke.points.last else { return }
         let rect = currentImageRect()
         let displayScale = effectiveDisplayScale()
@@ -1148,6 +1197,24 @@ final class CanvasInteractiveView: NSView {
                     ) { spec in
                         state.previewEffectImage(for: spec)
                     }
+                    baseCompositedImage = baseCtx.makeImage()
+                }
+                state.commitStroke(stroke)
+            }
+            needsDisplay = true
+            return
+        }
+
+        if let stroke = activeStroke, stroke.isAnnotation {
+            activeStroke = nil
+            // A click with the arrow tool draws nothing; a click with the pen leaves a dot.
+            let isTinyArrow: Bool = {
+                guard stroke.tool == .arrow, let a = stroke.points.first, let b = stroke.points.last else { return true }
+                return stroke.points.count < 2 || hypot(b.x - a.x, b.y - a.y) < stroke.diameter * 1.5
+            }()
+            if !(stroke.tool == .arrow && isTinyArrow) {
+                if let baseCtx = ensureBaseCompositedContext() {
+                    MosaicRenderer.drawAnnotation(stroke, into: baseCtx, scale: state.previewScale)
                     baseCompositedImage = baseCtx.makeImage()
                 }
                 state.commitStroke(stroke)

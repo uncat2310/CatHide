@@ -130,45 +130,6 @@ private struct SuggestionChip: View {
     }
 }
 
-/// ‹ 3 / 12 › next to the title for a PDF.
-struct PDFPagerView: View {
-    var state: MosaicDocumentState
-    let current: Int
-    let total: Int
-
-    var body: some View {
-        HStack(spacing: 2) {
-            pagerButton("chevron.left", enabled: state.canSelectPreviousPage, help: "上一页 (Page Up)") {
-                state.selectPreviousPage()
-            }
-            Text("\(current) / \(total)")
-                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                .foregroundStyle(Color.primary.opacity(0.8))
-                .frame(minWidth: 44)
-            pagerButton("chevron.right", enabled: state.canSelectNextPage, help: "下一页 (Page Down)") {
-                state.selectNextPage()
-            }
-        }
-        .padding(.horizontal, 3)
-        .frame(height: 22)
-        .background(Color.primary.opacity(0.07), in: Capsule())
-        .help("PDF 第 \(current) 页，共 \(total) 页")
-    }
-
-    private func pagerButton(_ symbol: String, enabled: Bool, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .bold))
-                .frame(width: 18, height: 18)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(enabled ? Color.primary.opacity(0.85) : Color.primary.opacity(0.25))
-        .disabled(!enabled)
-        .help(help)
-    }
-}
-
 /// Asks for the password of an encrypted PDF. The password is used only to open the file.
 @MainActor
 enum PDFPasswordPrompt {
@@ -233,5 +194,202 @@ final class PDFExportAccessoryController: NSObject {
         case 2: onChange(.pageJPEG)
         default: onChange(.wholePDF)
         }
+    }
+}
+
+/// Colour swatches and 细 / 中 / 粗 for the pen and arrow.
+struct InkControls: View {
+    @Bindable var state: MosaicDocumentState
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                ForEach(InkColor.allCases) { color in
+                    InkSwatch(color: color, isSelected: state.inkColor == color) {
+                        state.inkColor = color
+                    }
+                }
+            }
+            .help("颜色")
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.16))
+                .frame(width: 1, height: 16)
+
+            LiquidGlassSegmentedControl(
+                options: InkWidth.allCases,
+                selection: $state.inkWidth
+            ) { width in
+                HStack(spacing: 4) {
+                    Capsule()
+                        .frame(width: 12, height: width == .thin ? 1.5 : width == .medium ? 3 : 5)
+                    Text(width.title)
+                }
+            }
+            .frame(width: 150)
+            .help("线条粗细")
+        }
+    }
+}
+
+private struct InkSwatch: View {
+    let color: InkColor
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            let c = color.rgb
+            Circle()
+                .fill(Color(.sRGB, red: c.r, green: c.g, blue: c.b))
+                .overlay(Circle().strokeBorder(Color.primary.opacity(color == .white || color == .black ? 0.35 : 0.12), lineWidth: 0.8))
+                .frame(width: 16, height: 16)
+                .padding(2.5)
+                .overlay(
+                    Circle().strokeBorder(Color.accentColor, lineWidth: isSelected ? 2 : 0)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(color.title)
+    }
+}
+
+/// 对比原图: hold it in the toolbar to see the original. It is a real button, so if a narrow
+/// window moves it into the toolbar's overflow menu, a click there switches comparing on / off
+/// instead of showing up greyed out.
+struct CompareOriginalButton: View {
+    var state: MosaicDocumentState
+    @State private var isHolding = false
+    /// The click that ends a hold must not also toggle.
+    @State private var swallowNextAction = false
+
+    var body: some View {
+        Button {
+            if swallowNextAction {
+                swallowNextAction = false
+            } else {
+                state.isComparingOriginal.toggle()
+            }
+        } label: {
+            Label("对比原图", systemImage: state.isComparingOriginal ? "eye.fill" : "eye")
+                .foregroundStyle(state.isComparingOriginal ? Color.accentColor : Color.primary)
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !isHolding, !state.isCropping else { return }
+                    isHolding = true
+                    swallowNextAction = false
+                    state.isComparingOriginal = true
+                }
+                .onEnded { _ in
+                    guard isHolding else { return }
+                    isHolding = false
+                    swallowNextAction = true
+                    state.isComparingOriginal = false
+                }
+        )
+        .disabled(state.isCropping)
+        .help("按住对比原图（或按住 \\ 键）")
+    }
+}
+
+/// The 导出 button's popover: 单张, 批量 (with several files open) and 智能压缩.
+struct ExportChooser: View {
+    var state: MosaicDocumentState
+    var shortcutStore: ShortcutStore
+    let onExport: () -> Void
+    let onBatch: () -> Void
+    let onCompress: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ExportChoiceRow(
+                symbol: state.currentPDFPage == nil ? "photo" : "doc.richtext",
+                title: state.currentPDFPage == nil ? "导出当前图片…" : "导出当前 PDF…",
+                detail: "原分辨率，可选 PNG / JPEG",
+                shortcut: shortcutStore.combo(for: .exportCurrent).displayString,
+                action: onExport
+            )
+            if state.isMultiImageMode {
+                ExportChoiceRow(
+                    symbol: "square.stack",
+                    title: "批量导出…",
+                    detail: "已修改的 \(state.batchExportCount) 个文件一次导出",
+                    shortcut: shortcutStore.combo(for: .batchExport).displayString,
+                    action: onBatch
+                )
+                .disabled(state.batchExportCount == 0)
+            }
+            Divider().padding(.vertical, 3)
+            ExportChoiceRow(
+                symbol: "arrow.down.right.and.arrow.up.left",
+                title: "智能压缩…",
+                detail: "自动选格式和质量，复制或保存更小的图",
+                shortcut: shortcutStore.combo(for: .smartCompress).displayString,
+                action: onCompress
+            )
+        }
+        .padding(6)
+        .frame(width: 290)
+    }
+}
+
+private struct ExportChoiceRow: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    let shortcut: String
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 26, height: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 13, weight: .medium))
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 6)
+                Text(shortcut)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(hovering && isEnabled ? 0.08 : 0))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.45)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// 外观主题: cycles 跟随系统 → 浅色 → 深色.
+struct AppearanceToggleButton: View {
+    var state: MosaicDocumentState
+    @Binding var appearanceRawValue: String
+
+    private var current: AppAppearance { AppAppearance(rawValue: appearanceRawValue) ?? .system }
+
+    var body: some View {
+        Button {
+            let next = current.next
+            appearanceRawValue = next.rawValue
+            state.showToast("外观：\(next.title)")
+        } label: {
+            Label("外观主题", systemImage: current.systemImage)
+        }
+        .help("当前：\(current.title)（点击切换为\(current.next.title)）")
     }
 }

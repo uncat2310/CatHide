@@ -5,6 +5,10 @@ public enum MosaicTool: String, CaseIterable, Identifiable, Sendable {
     case mosaic
     case rectangle
     case eraser
+    /// Freehand ink line drawn on top of the picture.
+    case pen
+    /// Straight arrow drawn on top of the picture.
+    case arrow
 
     public var id: String { rawValue }
 
@@ -13,6 +17,8 @@ public enum MosaicTool: String, CaseIterable, Identifiable, Sendable {
         case .mosaic: "涂抹"
         case .rectangle: "框选"
         case .eraser: "橡皮"
+        case .pen: "画笔"
+        case .arrow: "箭头"
         }
     }
 
@@ -21,6 +27,78 @@ public enum MosaicTool: String, CaseIterable, Identifiable, Sendable {
         case .mosaic: "paintbrush.pointed.fill"
         case .rectangle: "rectangle.dashed"
         case .eraser: "eraser.fill"
+        case .pen: "pencil.tip"
+        case .arrow: "arrow.up.right"
+        }
+    }
+
+    /// Pen and arrow draw ink; the others paint or remove masking.
+    public var isAnnotation: Bool { self == .pen || self == .arrow }
+}
+
+/// A few everyday ink colours for the pen and arrow.
+public enum InkColor: String, CaseIterable, Identifiable, Sendable {
+    case red
+    case yellow
+    case green
+    case blue
+    case black
+    case white
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .red: "红"
+        case .yellow: "黄"
+        case .green: "绿"
+        case .blue: "蓝"
+        case .black: "黑"
+        case .white: "白"
+        }
+    }
+
+    /// sRGB components.
+    public var rgb: (r: CGFloat, g: CGFloat, b: CGFloat) {
+        switch self {
+        case .red: (1.0, 0.23, 0.19)
+        case .yellow: (1.0, 0.8, 0.0)
+        case .green: (0.2, 0.78, 0.35)
+        case .blue: (0.0, 0.48, 1.0)
+        case .black: (0.11, 0.11, 0.12)
+        case .white: (1.0, 1.0, 1.0)
+        }
+    }
+
+    public var cgColor: CGColor {
+        let c = rgb
+        return CGColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: 1)
+    }
+}
+
+/// Three line widths for the pen and arrow, scaled to the picture so they look the same on a
+/// small screenshot and a large photo.
+public enum InkWidth: String, CaseIterable, Identifiable, Sendable {
+    case thin
+    case medium
+    case thick
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .thin: "细"
+        case .medium: "中"
+        case .thick: "粗"
+        }
+    }
+
+    public func pixels(forImageWidth width: Int, height: Int) -> CGFloat {
+        let maxDim = CGFloat(max(width, height))
+        switch self {
+        case .thin: return max(3, (maxDim / 400).rounded())
+        case .medium: return max(4, (maxDim / 220).rounded())
+        case .thick: return max(6, (maxDim / 120).rounded())
         }
     }
 }
@@ -217,6 +295,8 @@ public struct MosaicStroke: Equatable, Sendable {
     public let granularity: MosaicGranularity?
     /// Strokes added together (one 自动识别 apply) share a group and undo as one step.
     public let group: Int?
+    /// Ink colour of a pen or arrow stroke (`diameter` is then its line width).
+    public let color: InkColor?
 
     public init(
         tool: MosaicTool,
@@ -225,7 +305,8 @@ public struct MosaicStroke: Equatable, Sendable {
         rect: CGRect? = nil,
         effectStyle: MosaicEffectStyle? = nil,
         granularity: MosaicGranularity? = nil,
-        group: Int? = nil
+        group: Int? = nil,
+        color: InkColor? = nil
     ) {
         self.tool = tool
         self.diameter = diameter
@@ -234,7 +315,10 @@ public struct MosaicStroke: Equatable, Sendable {
         self.effectStyle = effectStyle
         self.granularity = granularity
         self.group = group
+        self.color = color
     }
+
+    public var isAnnotation: Bool { tool.isAnnotation }
 
     public init(
         tool: MosaicTool,
@@ -250,6 +334,7 @@ public struct MosaicStroke: Equatable, Sendable {
         self.effectStyle = effectStyle
         self.granularity = granularity
         self.group = group
+        self.color = nil
     }
 
     public func resolvedEffectSpec(

@@ -7,6 +7,7 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @State private var showCompressSheet = false
+    @State private var showExportChooser = false
     @Bindable var state: MosaicDocumentState
     var shortcutStore: ShortcutStore
     @Environment(\.colorScheme) private var colorScheme
@@ -198,57 +199,29 @@ struct ContentView: View {
                     .disabled(state.isCropping)
                     .help("打开图片、PDF 或文件夹 (\(shortcutStore.combo(for: .openImage).displayString))")
 
-                    if state.isMultiImageMode {
-                        Menu {
-                            Button {
-                                saveImagePanel()
-                            } label: {
-                                Label(state.currentPDFPage == nil ? "导出当前图" : "导出当前 PDF", systemImage: state.currentPDFPage == nil ? "photo" : "doc.richtext")
-                            }
-
-                            Button {
-                                batchExportPanel()
-                            } label: {
-                                Label("批量导出（\(state.batchExportCount) 个文件）", systemImage: "square.stack")
-                            }
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .offset(y: -1)
-                                .accessibilityLabel("导出")
-                        }
-                        .menuIndicator(.hidden)
-                        .disabled(state.isCropping)
-                        .help("导出当前图 (\(shortcutStore.combo(for: .exportCurrent).displayString)) 或批量导出 (\(shortcutStore.combo(for: .batchExport).displayString))")
-                    } else {
-                        Button {
-                            saveImagePanel()
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .offset(y: -1)
-                                .accessibilityLabel("导出")
-                        }
-                        .disabled(state.isCropping)
-                        .help("导出图片 (\(shortcutStore.combo(for: .exportCurrent).displayString))")
-                    }
-
+                    // One plain button; its popover offers 单张 / 批量导出 and 智能压缩.
                     Button {
-                        showCompressSheet = true
+                        showExportChooser = true
                     } label: {
-                        Image(systemName: "arrow.down.right.and.arrow.up.left")
-                            .accessibilityLabel("智能压缩")
+                        Image(systemName: "square.and.arrow.up")
+                            .offset(y: -1)
+                            .accessibilityLabel("导出")
                     }
                     .disabled(state.isCropping)
-                    .help("智能压缩：自动选格式和质量，复制或保存更小的图片 (\(shortcutStore.combo(for: .smartCompress).displayString))")
+                    .help("导出 (\(shortcutStore.combo(for: .exportCurrent).displayString))")
+                    .popover(isPresented: $showExportChooser, arrowEdge: .bottom) {
+                        ExportChooser(
+                            state: state,
+                            shortcutStore: shortcutStore,
+                            onExport: { showExportChooser = false; saveImagePanel() },
+                            onBatch: { showExportChooser = false; batchExportPanel() },
+                            onCompress: { showExportChooser = false; showCompressSheet = true }
+                        )
+                    }
+
+                    AppearanceToggleButton(state: state, appearanceRawValue: $appearanceRawValue)
                 }
 
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        TitleRenameView(state: state)
-                        if let page = state.pageNumber, page.total > 1 {
-                            PDFPagerView(state: state, current: page.current, total: page.total)
-                        }
-                    }
-                }
 
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
@@ -268,12 +241,20 @@ struct ContentView: View {
                     .help("重做 (\(shortcutStore.combo(for: .redo).displayString))")
 
                     Button {
-                        state.clearAll()
+                        state.restoreOriginal()
                     } label: {
-                        Label("清空", systemImage: "arrow.counterclockwise")
+                        Label("复原", systemImage: "arrow.counterclockwise")
                     }
-                    .disabled(state.isCropping || !state.canUndo)
-                    .help("清空所有打码 (\(shortcutStore.combo(for: .clearAll).displayString))")
+                    .disabled(!state.canRestore)
+                    .help("复原到原图：去掉所有打码、标注、裁剪和旋转，按撤销可找回 (\(shortcutStore.combo(for: .clearAll).displayString))")
+                }
+
+                // Two capsules on the right: history (撤销 重做 复原) and picture tools.
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+                }
+
+                ToolbarItemGroup(placement: .primaryAction) {
 
                     Button {
                         if state.suggestions != nil {
@@ -309,33 +290,13 @@ struct ContentView: View {
                     .disabled(!state.canCrop && !state.isCropping)
                     .help(state.currentPDFPage != nil ? "PDF 页面保持原尺寸，不能裁剪" : "裁剪与旋转 (\(shortcutStore.combo(for: .toggleCrop).displayString))")
 
-                    Image(systemName: state.isComparingOriginal ? "eye.fill" : "eye")
-                        .font(.system(size: 13.5, weight: .regular))
-                        .frame(width: 30, height: 26)
-                        .foregroundStyle(state.isComparingOriginal ? Color.accentColor : Color.primary)
-                        .contentShape(Capsule())
-                        .padding(.trailing, 3)
-                        .gesture(
-                            DragGesture(minimumDistance: 0)
-                                .onChanged { _ in
-                                    if !state.isCropping && !state.isComparingOriginal {
-                                        state.isComparingOriginal = true
-                                    }
-                                }
-                                .onEnded { _ in
-                                    state.isComparingOriginal = false
-                                }
-                        )
-                        .disabled(state.isCropping)
-                        .opacity(state.isCropping ? 0.35 : 1.0)
-                        .help("按住对比原图（或按住 \\ 键）")
+                    CompareOriginalButton(state: state)
                 }
 
-                if #available(macOS 26.0, *) {
-                    ToolbarSpacer(.fixed, placement: .primaryAction)
-                }
             }
 
+            // With a picture open the toolbar needs the room (主题 stays in the 视图 menu).
+            if !state.hasImage {
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     let next = currentAppearance.next
@@ -345,6 +306,7 @@ struct ContentView: View {
                     Label("外观主题", systemImage: currentAppearance.systemImage)
                 }
                 .help("当前：\(currentAppearance.title)（点击切换为\(currentAppearance.next.title)）")
+            }
             }
         }
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
@@ -430,7 +392,10 @@ struct ContentView: View {
             }
             guard !hasHandledInitialAppear else { return }
             hasHandledInitialAppear = true
-            if !suppressLaunchGuide {
+            if !UserDefaults.standard.bool(forKey: WelcomeView.doneKey) {
+                // First launch: the welcome window (with the permission step) replaces the guide.
+                AppDelegate.showWelcome()
+            } else if !suppressLaunchGuide {
                 isLaunchGuide = true
                 showGuideSheet = true
             }
@@ -459,21 +424,74 @@ struct ContentView: View {
 
     private var floatingControlPill: some View {
         HStack(spacing: 10) {
-            LiquidGlassSegmentedControl(options: MosaicTool.allCases, selection: $state.tool) { tool in
+            LiquidGlassSegmentedControl(options: MosaicTool.allCases, selection: toolSelection) { tool in
                 HStack(spacing: 3.5) {
                     Image(systemName: tool.systemImage)
                         .font(.system(size: 11))
                     Text(tool.title)
                 }
             }
-            .frame(width: 170)
+            .frame(width: 290)
 
             Rectangle()
                 .fill(Color.primary.opacity(0.16))
                 .frame(width: 1, height: 16)
 
+            // Sliding across the tool switcher swaps these: a short blur-crossfade while the
+            // pill eases to its new width, instead of a hard flash.
+            ZStack {
+                if state.tool.isAnnotation {
+                    InkControls(state: state)
+                        .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
+                } else {
+                    maskControls
+                        .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
+                }
+            }
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.16))
+                .frame(width: 1, height: 16)
+
+            LiquidGlassZoomControl(
+                zoomLabel: zoomLabel,
+                currentDisplayScale: currentDisplayedScale,
+                onZoomOut: { state.zoomOut(currentScale: currentFitScale) },
+                onZoomFit: { state.zoomFit() },
+                onZoomIn: { state.zoomIn(currentScale: currentFitScale) },
+                onScrubZoom: { scale in state.zoomMode = .custom(scale) },
+                onInteractionChanged: { active in
+                    isScrubbingZoom = active
+                    state.isPointerOverFloatingControls = isHoveringBottomControls || active
+                }
+            )
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .floatingGlassCapsule()
+    }
+
+    /// Switching between a masking tool and pen / arrow animates the whole pill (controls and
+    /// its width) together; switching within a group stays instant.
+    private var toolSelection: Binding<MosaicTool> {
+        Binding(
+            get: { state.tool },
+            set: { newTool in
+                if newTool.isAnnotation != state.tool.isAnnotation {
+                    withAnimation(.smooth(duration: 0.32)) { state.tool = newTool }
+                } else {
+                    withAnimation(.smooth(duration: 0.2)) { state.tool = newTool }
+                }
+            }
+        )
+    }
+
+    /// 笔刷 size and 打码 style, for the masking tools.
+    private var maskControls: some View {
+        HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text("笔刷")
+                    .fixedSize()
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.primary.opacity(0.85))
 
@@ -547,27 +565,7 @@ struct ContentView: View {
                 .frame(width: 86)
                 .help(state.effectStyle == .solid ? "纯色预设（黑 / 灰 / 白）" : "打码强度（小 / 中 / 大）")
             }
-
-            Rectangle()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 1, height: 16)
-
-            LiquidGlassZoomControl(
-                zoomLabel: zoomLabel,
-                currentDisplayScale: currentDisplayedScale,
-                onZoomOut: { state.zoomOut(currentScale: currentFitScale) },
-                onZoomFit: { state.zoomFit() },
-                onZoomIn: { state.zoomIn(currentScale: currentFitScale) },
-                onScrubZoom: { scale in state.zoomMode = .custom(scale) },
-                onInteractionChanged: { active in
-                    isScrubbingZoom = active
-                    state.isPointerOverFloatingControls = isHoveringBottomControls || active
-                }
-            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .floatingGlassCapsule()
     }
 
     private var floatingCropPill: some View {
@@ -727,6 +725,9 @@ struct ContentView: View {
         }
         if AppDelegate.openSettingsAction == nil {
             AppDelegate.openSettingsAction = { settings() }
+        }
+        if AppDelegate.openWelcomeAction == nil {
+            AppDelegate.openWelcomeAction = { open(id: WelcomeView.windowID) }
         }
     }
 

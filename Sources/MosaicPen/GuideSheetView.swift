@@ -36,7 +36,7 @@ struct GuideSheetView: View {
                 GuideRow(
                     symbol: "camera.viewfinder",
                     title: "截图（全局快捷键）",
-                    detail: "任何软件里按快捷键即可冻结屏幕，拖选区域或单击窗口；选好后可直接用画笔 (P)、箭头 (A，拖动或点两下再右键确认)、马赛克 (M) 快速标注。回车或双击复制到剪贴板，E 送来精修，⌘S 保存，Esc 取消。关闭窗口后常驻菜单栏，不占 Dock。",
+                    detail: "任何软件里按快捷键即可冻结屏幕，拖选区域或单击窗口；选好后可直接用画笔 (P)、箭头 (A，拖动或点两下再右键确认)、马赛克 (M) 快速标注，橡皮擦 (X) 擦掉标注。回车或双击复制到剪贴板，E 送来精修（标注仍可改，按住眼睛看原图），⌘S 保存，Esc 取消。关闭窗口后常驻菜单栏，不占 Dock。",
                     keycaps: [
                         KeyboardShortcuts.getShortcut(for: .screenshot)?.description ?? "未设置",
                         "↩",
@@ -57,13 +57,14 @@ struct GuideSheetView: View {
 
                 GuideRow(
                     symbol: "paintbrush.pointed",
-                    title: "涂抹、框选、模糊与裁剪",
-                    detail: "支持马赛克 / 高斯模糊 / 纯色遮挡三种风格，可用涂抹、框选或橡皮精准处理，还支持 90° 旋转与自由/比例裁剪。",
+                    title: "涂抹、框选、画笔、箭头与裁剪",
+                    detail: "支持马赛克 / 高斯模糊 / 纯色遮挡三种风格，可用涂抹、框选或橡皮精准处理；画笔和箭头有 6 种常用颜色与细 / 中 / 粗三档，标注总在打码上层；还支持 90° 旋转与自由/比例裁剪。",
                     keycaps: [
                         shortcutStore.combo(for: .toolMosaic).displayString,
                         shortcutStore.combo(for: .toolRectangle).displayString,
                         shortcutStore.combo(for: .toolEraser).displayString,
-                        shortcutStore.combo(for: .toggleCrop).displayString
+                        shortcutStore.combo(for: .toolPen).displayString,
+                        shortcutStore.combo(for: .toolArrow).displayString
                     ]
                 )
 

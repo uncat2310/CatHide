@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var documentState: MosaicDocumentState?
     static var pendingURLs: [URL] = []
     /// Screenshots sent to the editor before its window existed.
-    static var pendingCaptures: [(CGImage, String)] = []
+    static var pendingCaptures: [(CGImage, String, [MosaicStroke])] = []
     /// Set by the main window's view; reopens the window after it was closed.
     static var openMainWindowAction: (() -> Void)?
 
@@ -118,6 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func showMainWindow() {
+        if documentState?.hasImage == true {
+            DetectionService.shared.warmUp()
+        }
         NSApp.setActivationPolicy(.regular)
         if let window = NSApp.windows.first(where: { isMainWindow($0) }), window.isVisible || window.isMiniaturized {
             window.deminiaturize(nil)
@@ -130,6 +133,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Set by the main window's view (SwiftUI's openSettings); a fallback for the menu item.
     static var openSettingsAction: (() -> Void)?
+    static var openWelcomeAction: (() -> Void)?
+
+    /// 欢迎与权限设置 window.
+    static func showWelcome() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        openWelcomeAction?()
+    }
 
     /// Opens 设置… the same way the app menu's ⌘, item does. The old
     /// `showSettingsWindow:` action is ignored by current macOS.
@@ -157,12 +168,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
     }
 
-    static func openInEditor(_ image: CGImage, fileName: String) {
+    static func openInEditor(_ image: CGImage, fileName: String, strokes: [MosaicStroke] = []) {
         showMainWindow()
         if let state = documentState {
-            state.openCapturedImage(image, fileName: fileName)
+            state.openCapturedImage(image, fileName: fileName, strokes: strokes)
         } else {
-            pendingCaptures.append((image, fileName))
+            pendingCaptures.append((image, fileName, strokes))
         }
     }
 
@@ -170,6 +181,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// are for when the window comes back (only ⌘Q asks about unexported edits). With the last
     /// window gone the app leaves the Dock and waits in the menu bar.
     private static func windowWillClose(_ closing: NSWindow) {
+        if isMainWindow(closing) {
+            // The 自动识别 helper holds ~80 MB of Vision model; give it back if the window
+            // stays closed for a while. Reopening with pictures warms it up again.
+            DetectionService.shared.releaseLater(after: 180)
+        }
         guard ResidentMode.isEnabled, closing.styleMask.contains(.titled) else { return }
         DispatchQueue.main.async {
             let others = NSApp.windows.contains {
@@ -224,8 +240,8 @@ struct CatHideApp: App {
                         AppDelegate.pendingURLs.removeAll()
                         state.loadImages(from: urls)
                     }
-                    for (image, name) in AppDelegate.pendingCaptures {
-                        state.openCapturedImage(image, fileName: name)
+                    for (image, name, strokes) in AppDelegate.pendingCaptures {
+                        state.openCapturedImage(image, fileName: name, strokes: strokes)
                     }
                     AppDelegate.pendingCaptures.removeAll()
                 }
@@ -243,6 +259,10 @@ struct CatHideApp: App {
                     NotificationCenter.default.post(name: .catHideShowGuide, object: nil)
                 }
                 .keyboardShortcut("/", modifiers: .command)
+
+                Button("欢迎与权限设置…") {
+                    AppDelegate.showWelcome()
+                }
 
                 Button("检查更新…") {
                     NotificationCenter.default.post(name: .catHideCheckUpdates, object: nil)
@@ -330,11 +350,11 @@ struct CatHideApp: App {
 
                 Divider()
 
-                Button("清空打码") {
-                    state.clearAll()
+                Button("复原到原图") {
+                    state.restoreOriginal()
                 }
                 .applyShortcut(shortcutStore.combo(for: .clearAll))
-                .disabled(isActionDisabled(.clearAll, baseDisabled: !state.canUndo))
+                .disabled(isActionDisabled(.clearAll, baseDisabled: !state.canRestore))
             }
 
             CommandMenu("工具") {
@@ -355,6 +375,18 @@ struct CatHideApp: App {
                 }
                 .applyShortcut(shortcutStore.combo(for: .toolEraser))
                 .disabled(isActionDisabled(.toolEraser, baseDisabled: state.isCropping))
+
+                Button("画笔") {
+                    state.tool = .pen
+                }
+                .applyShortcut(shortcutStore.combo(for: .toolPen))
+                .disabled(isActionDisabled(.toolPen, baseDisabled: state.isCropping))
+
+                Button("箭头") {
+                    state.tool = .arrow
+                }
+                .applyShortcut(shortcutStore.combo(for: .toolArrow))
+                .disabled(isActionDisabled(.toolArrow, baseDisabled: state.isCropping))
 
                 Divider()
 
@@ -384,13 +416,13 @@ struct CatHideApp: App {
                     state.adjustBrushSize(by: 8)
                 }
                 .applyShortcut(shortcutStore.combo(for: .brushLarger))
-                .disabled(isActionDisabled(.brushLarger, baseDisabled: state.isCropping || state.tool == .rectangle))
+                .disabled(isActionDisabled(.brushLarger, baseDisabled: state.isCropping || state.tool == .rectangle || state.tool.isAnnotation))
 
                 Button("减小笔刷") {
                     state.adjustBrushSize(by: -8)
                 }
                 .applyShortcut(shortcutStore.combo(for: .brushSmaller))
-                .disabled(isActionDisabled(.brushSmaller, baseDisabled: state.isCropping || state.tool == .rectangle))
+                .disabled(isActionDisabled(.brushSmaller, baseDisabled: state.isCropping || state.tool == .rectangle || state.tool.isAnnotation))
             }
 
             CommandMenu("视图") {
@@ -459,6 +491,12 @@ struct CatHideApp: App {
         Settings {
             ShortcutSettingsView(state: state, store: shortcutStore)
         }
+
+        Window("欢迎使用猫猫藏藏", id: WelcomeView.windowID) {
+            WelcomeView()
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
 
         // Read-only on purpose: SwiftUI writes back to this binding while it sets the item up,
         // and writing to the App's own storage re-runs the whole App body in a loop.

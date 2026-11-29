@@ -12,7 +12,9 @@ enum CaptureAction {
 /// then copies, saves or sends it to the editor. All frozen images are dropped when it closes.
 @MainActor
 final class CaptureSession {
-    typealias Finish = (_ image: CGImage?, _ scale: CGFloat, _ action: CaptureAction?) -> Void
+    /// `marks` are filled only for .edit: then `image` is the clean capture and the marks
+    /// travel separately so the editor can still change them.
+    typealias Finish = (_ image: CGImage?, _ marks: [CapturePixelMark], _ scale: CGFloat, _ action: CaptureAction?) -> Void
 
     private var panels: [CapturePanel] = []
     private var views: [CaptureOverlayView] = []
@@ -35,6 +37,13 @@ final class CaptureSession {
     /// and ⌘V works there right after copying.
     func show() {
         let mouse = NSEvent.mouseLocation
+        // Lay out the first frame before anything is on screen: the window under the pointer
+        // is already highlighted, so nothing jumps when the mouse first moves.
+        for (panel, view) in zip(panels, views) {
+            view.prime(pointerInScreen: mouse, isActiveScreen: panel.frame.contains(mouse))
+            panel.displayIfNeeded()
+        }
+        CATransaction.flush()
         for panel in panels {
             panel.orderFrontRegardless()
         }
@@ -61,10 +70,10 @@ final class CaptureSession {
 
     /// Pressing the shortcut again while selecting cancels.
     func cancel() {
-        complete(image: nil, scale: 1, action: nil)
+        complete(image: nil, marks: [], scale: 1, action: nil)
     }
 
-    func complete(image: CGImage?, scale: CGFloat, action: CaptureAction?) {
+    func complete(image: CGImage?, marks: [CapturePixelMark] = [], scale: CGFloat, action: CaptureAction?) {
         guard !done else { return }
         done = true
         for view in views {
@@ -78,7 +87,7 @@ final class CaptureSession {
         panels.removeAll()
         views.removeAll()
         NSCursor.arrow.set()
-        finish(image, scale, action)
+        finish(image, marks, scale, action)
     }
 }
 
@@ -90,7 +99,10 @@ final class CapturePanel: NSPanel {
         // No zoom-in animation: the frozen screen must sit exactly on the real one.
         animationBehavior = .none
         level = .screenSaver
-        isOpaque = true
+        // Transparent: should a frame ever show before the frozen picture is drawn, what is
+        // behind is the live screen, which looks the same. An opaque panel would flash black.
+        isOpaque = false
+        backgroundColor = .clear
         hasShadow = false
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
@@ -108,6 +120,8 @@ enum CaptureTool: CaseIterable {
     case pen
     case arrow
     case mosaic
+    /// Removes whole marks it touches.
+    case eraser
 }
 
 /// One mark, in the overlay's coordinates (points, bottom-left origin).
@@ -117,12 +131,46 @@ enum CaptureMark {
     case mosaic([NSPoint])
 }
 
+/// A mark handed to the editor, in the captured image's pixels (bottom-left origin), so it stays
+/// editable there and 对比原图 shows the clean capture.
+struct CapturePixelMark {
+    enum Kind { case pen, arrow, mosaic }
+    let kind: Kind
+    let points: [CGPoint]
+    /// Line width (or mosaic brush width) in pixels.
+    let width: CGFloat
+}
+
 enum CaptureInk {
     static let color = NSColor(srgbRed: 1, green: 0.23, blue: 0.19, alpha: 1)
     static let penWidth: CGFloat = 3
     static let arrowWidth: CGFloat = 3
     static let mosaicWidth: CGFloat = 30
     static let mosaicBlock: CGFloat = 8
+    static let eraserRadius: CGFloat = 8
+
+    static func distance(_ p: NSPoint, toSegment a: NSPoint, _ b: NSPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let len2 = dx * dx + dy * dy
+        guard len2 > 0 else { return hypot(p.x - a.x, p.y - a.y) }
+        let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
+        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+
+    /// Whether the eraser at `p` touches the mark.
+    static func hits(_ mark: CaptureMark, at p: NSPoint) -> Bool {
+        func nearLine(_ pts: [NSPoint], _ halfWidth: CGFloat) -> Bool {
+            let reach = eraserRadius + halfWidth
+            guard let first = pts.first else { return false }
+            if pts.count == 1 { return hypot(p.x - first.x, p.y - first.y) <= reach }
+            return zip(pts, pts.dropFirst()).contains { distance(p, toSegment: $0, $1) <= reach }
+        }
+        switch mark {
+        case .pen(let pts): return nearLine(pts, penWidth / 2)
+        case .mosaic(let pts): return nearLine(pts, mosaicWidth / 2)
+        case .arrow(let a, let b): return nearLine([a, b], arrowWidth * 2)
+        }
+    }
 
     static func polyline(_ points: [NSPoint]) -> CGPath {
         let path = CGMutablePath()
@@ -192,6 +240,8 @@ final class CaptureOverlayView: NSView {
         case drawing
         /// Dragging out an arrow, or (if the mouse barely moves) the first of two clicks.
         case arrowing(start: NSPoint)
+        /// Wiping marks away.
+        case erasing
     }
 
     private let frozen: FrozenScreen
@@ -203,6 +253,11 @@ final class CaptureOverlayView: NSView {
 
     private var tool: CaptureTool?
     private var marks: [CaptureMark] = []
+    /// Earlier states of `marks`, for 撤销 (also brings back what the eraser removed).
+    private var history: [[CaptureMark]] = []
+    /// The eraser removed something in the current drag.
+    private var erasedInDrag = false
+    private var lastEraserPoint: NSPoint?
     /// The line being drawn right now.
     private var liveMark: CaptureMark?
     /// Arrow by clicks: first point set, waiting for the second.
@@ -240,7 +295,6 @@ final class CaptureOverlayView: NSView {
         self.session = session
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
 
         imageLayer.contents = frozen.image
         imageLayer.contentsGravity = .resize
@@ -334,6 +388,16 @@ final class CaptureOverlayView: NSView {
         mosaicImageStorage = nil
     }
 
+    /// Sets the first frame's highlight from where the pointer is when the shortcut fires.
+    func prime(pointerInScreen mouse: NSPoint, isActiveScreen: Bool) {
+        if isActiveScreen {
+            let local = NSPoint(x: mouse.x - frozen.screen.frame.minX, y: mouse.y - frozen.screen.frame.minY)
+            pointer = local
+            hoverRect = snapRect(at: local)
+        }
+        refresh()
+    }
+
     func clearSelection() {
         selection = nil
         hoverRect = nil
@@ -342,7 +406,13 @@ final class CaptureOverlayView: NSView {
         refresh()
     }
 
+    private func addMark(_ mark: CaptureMark) {
+        history.append(marks)
+        marks.append(mark)
+    }
+
     private func resetMarks() {
+        history.removeAll()
         marks.removeAll()
         liveMark = nil
         arrowStart = nil
@@ -446,7 +516,7 @@ final class CaptureOverlayView: NSView {
             previewHead.path = previewHeads
             marksClip.path = selection.map { CGPath(rect: $0, transform: nil) }
         }
-        toolbar.canUndo = !marks.isEmpty || pendingArrow != nil || arrowStart != nil
+        toolbar.canUndo = !history.isEmpty || pendingArrow != nil || arrowStart != nil
     }
 
     private func refresh() {
@@ -519,7 +589,7 @@ final class CaptureOverlayView: NSView {
 
     private var isMarking: Bool {
         switch drag {
-        case .drawing, .arrowing: true
+        case .drawing, .arrowing, .erasing: true
         default: false
         }
     }
@@ -559,7 +629,7 @@ final class CaptureOverlayView: NSView {
 
     private func commitPendingArrow() {
         if let (a, b) = pendingArrow {
-            marks.append(.arrow(from: a, to: b))
+            addMark(.arrow(from: a, to: b))
             pendingArrow = nil
         }
     }
@@ -569,10 +639,19 @@ final class CaptureOverlayView: NSView {
             pendingArrow = nil
         } else if arrowStart != nil {
             arrowStart = nil
-        } else if !marks.isEmpty {
-            marks.removeLast()
+        } else if let previous = history.popLast() {
+            marks = previous
         }
         redrawMarks()
+    }
+
+    private func erase(at p: NSPoint) {
+        let before = marks.count
+        marks.removeAll { CaptureInk.hits($0, at: p) }
+        if marks.count != before {
+            erasedInDrag = true
+            redrawMarks()
+        }
     }
 
     // MARK: - Mouse
@@ -597,8 +676,12 @@ final class CaptureOverlayView: NSView {
         pointer = p
         session?.focus(self)
         if selection == nil {
-            hoverRect = snapRect(at: p)
-            refresh()
+            // Redraw only when the pointer crosses into another window, not on every pixel.
+            let snap = snapRect(at: p)
+            if snap != hoverRect {
+                hoverRect = snap
+                refresh()
+            }
         } else if arrowStart != nil, let selection {
             pointer = clamp(p, to: selection)
             redrawMarks()
@@ -638,6 +721,13 @@ final class CaptureOverlayView: NSView {
                 commitPendingArrow()
                 liveMark = .mosaic([q])
                 drag = .drawing
+            case .eraser:
+                commitPendingArrow()
+                history.append(marks)
+                erasedInDrag = false
+                drag = .erasing
+                lastEraserPoint = q
+                erase(at: q)
             case .arrow:
                 if let a = arrowStart {
                     // Second click: the arrow waits for a right click to confirm.
@@ -694,6 +784,16 @@ final class CaptureOverlayView: NSView {
             liveMark = hypot(q.x - start.x, q.y - start.y) > 4 ? .arrow(from: start, to: q) : nil
             redrawMarks()
             return
+        case .erasing:
+            // Check along the whole way the pointer went, not only where events landed.
+            let from = lastEraserPoint ?? p
+            let steps = max(1, Int(hypot(p.x - from.x, p.y - from.y) / 3))
+            for i in 1...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                erase(at: NSPoint(x: from.x + (p.x - from.x) * t, y: from.y + (p.y - from.y) * t))
+            }
+            lastEraserPoint = p
+            return
         case .pending(let start):
             guard hypot(p.x - start.x, p.y - start.y) > 3 else { return }
             drag = .selecting(start: start)
@@ -730,8 +830,16 @@ final class CaptureOverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         let p = clamp(convert(event.locationInWindow, from: nil))
         switch drag {
+        case .erasing:
+            // Nothing was wiped: this drag is not an undo step.
+            if !erasedInDrag { history.removeLast() }
+            lastEraserPoint = nil
+            drag = .none
+            redrawMarks()
+            refresh()
+            return
         case .drawing:
-            if let liveMark { marks.append(liveMark) }
+            if let liveMark { addMark(liveMark) }
             liveMark = nil
             drag = .none
             redrawMarks()
@@ -740,7 +848,7 @@ final class CaptureOverlayView: NSView {
         case .arrowing(let start):
             if case .arrow = liveMark, let liveMark {
                 // Dragged: the arrow is done.
-                marks.append(liveMark)
+                addMark(liveMark)
             } else {
                 // A click: wait for the second point.
                 arrowStart = start
@@ -799,6 +907,23 @@ final class CaptureOverlayView: NSView {
 
     // MARK: - Keys
 
+    /// ⌘ shortcuts reach the app's menus before keyDown. The editor's menu has ⌘C (复制结果),
+    /// ⌘S (导出) and ⌘Z (撤销) too, and would act on the editor's picture instead of this
+    /// capture, so the overlay takes them first.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch key {
+        case "c": perform(.copy)
+        case "s": perform(.save)
+        case "z": undo()
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
@@ -839,6 +964,7 @@ final class CaptureOverlayView: NSView {
             case "p": setTool(tool == .pen ? nil : .pen); return
             case "a": setTool(tool == .arrow ? nil : .arrow); return
             case "m": setTool(tool == .mosaic ? nil : .mosaic); return
+            case "x": setTool(tool == .eraser ? nil : .eraser); return
             default: break
             }
         }
@@ -853,13 +979,31 @@ final class CaptureOverlayView: NSView {
             selection = hoverRect
         }
         commitPendingArrow()
-        guard let selection, let image = renderSelection(selection) else { return }
-        session?.complete(image: image, scale: frozen.scale, action: action)
+        guard let selection else { return }
+        if action == .edit {
+            guard let clean = renderSelection(selection, withMarks: false) else { return }
+            session?.complete(image: clean, marks: pixelMarks(in: selection), scale: frozen.scale, action: action)
+        } else {
+            guard let image = renderSelection(selection) else { return }
+            session?.complete(image: image, scale: frozen.scale, action: action)
+        }
+    }
+
+    private func pixelMarks(in rect: NSRect) -> [CapturePixelMark] {
+        let s = frozen.scale
+        func px(_ p: NSPoint) -> CGPoint { CGPoint(x: (p.x - rect.minX) * s, y: (p.y - rect.minY) * s) }
+        return marks.map { mark in
+            switch mark {
+            case .pen(let pts): CapturePixelMark(kind: .pen, points: pts.map(px), width: CaptureInk.penWidth * s)
+            case .arrow(let a, let b): CapturePixelMark(kind: .arrow, points: [px(a), px(b)], width: CaptureInk.arrowWidth * s)
+            case .mosaic(let pts): CapturePixelMark(kind: .mosaic, points: pts.map(px), width: CaptureInk.mosaicWidth * s)
+            }
+        }
     }
 
     /// The selected pixels with the marks burned in, as a new image (so the full-screen capture
     /// can be freed right away).
-    private func renderSelection(_ rect: NSRect) -> CGImage? {
+    private func renderSelection(_ rect: NSRect, withMarks: Bool = true) -> CGImage? {
         let s = frozen.scale
         let width = Int((rect.width * s).rounded()), height = Int((rect.height * s).rounded())
         guard width >= 1, height >= 1, let ctx = CGContext(
@@ -876,6 +1020,7 @@ final class CaptureOverlayView: NSView {
         ctx.translateBy(x: -rect.minX, y: -rect.minY)
         ctx.interpolationQuality = .none
         ctx.draw(frozen.image, in: bounds)
+        guard withMarks else { return ctx.makeImage() }
 
         let mosaicPath = CGMutablePath()
         for case .mosaic(let pts) in marks {
@@ -983,11 +1128,12 @@ final class CaptureToolbar: NSView {
             Slot(item: .tool(.pen), symbol: "pencil.tip", tip: "画笔 (P)"),
             Slot(item: .tool(.arrow), symbol: "arrow.up.right", tip: "箭头 (A)：拖动画出；或点两下定起点和终点，右键确认"),
             Slot(item: .tool(.mosaic), symbol: "checkerboard.rectangle", tip: "马赛克 (M)"),
+            Slot(item: .tool(.eraser), symbol: "eraser", tip: "橡皮擦 (X)：划过标注即可擦掉"),
             Slot(item: nil, symbol: "", tip: ""),
             Slot(item: .undo, symbol: "arrow.uturn.backward", tip: "撤销 (⌘Z)"),
             Slot(item: nil, symbol: "", tip: ""),
             Slot(item: .save, symbol: "square.and.arrow.down", tip: "保存 (⌘S)"),
-            Slot(item: .edit, symbol: "slider.horizontal.3", tip: "精修 (E)：在猫猫藏藏里细调、自动识别打码、压缩"),
+            Slot(item: .edit, symbol: "slider.horizontal.3", tip: "精修 (E)：在猫猫藏藏里细调、自动识别打码、压缩；标注仍可修改，按住眼睛可看原图"),
             Slot(item: nil, symbol: "", tip: ""),
             Slot(item: .cancel, symbol: "xmark", tip: "取消 (Esc)"),
             Slot(item: .copy, symbol: "checkmark", tip: "复制到剪贴板 (↩ 或双击)"),

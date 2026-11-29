@@ -34,7 +34,8 @@ struct FilmstripBarView: View {
             let stripWidth = min(contentWidth, maxStripWidth)
             let isOverflowing = contentWidth > maxStripWidth
 
-            let topPad: CGFloat = useGlassDock ? 12 : 24
+            // Room above the tiles for the magnified one to grow and lift into.
+            let topPad: CGFloat = useGlassDock ? 20 : 30
             let bottomPad: CGFloat = useGlassDock ? 10 : 16
             let stripHeight: CGFloat = tileSize + topPad + bottomPad + (isOverflowing ? 4 : 0)
             let sideControlTopPad: CGFloat = useGlassDock ? 2 : 8
@@ -56,9 +57,10 @@ struct FilmstripBarView: View {
 
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: isOverflowing) {
+                        let transforms = dockTransforms()
                         LazyHStack(spacing: tileSpacing) {
                             ForEach(Array(state.queue.enumerated()), id: \.element.id) { index, item in
-                                let tileTransform = cardTransform(for: index)
+                                let tileTransform = transforms.indices.contains(index) ? transforms[index] : .identity
                                 ThumbnailTile(
                                     item: item,
                                     size: tileSize,
@@ -161,10 +163,10 @@ struct FilmstripBarView: View {
                     .frame(width: geo.size.width, height: stripHeight, alignment: .center)
             } else {
                 stripRow
-                    .frame(width: geo.size.width, height: 94, alignment: .center)
+                    .frame(width: geo.size.width, height: 100, alignment: .center)
             }
         }
-        .frame(height: useGlassDock ? 80 : 94)
+        .frame(height: useGlassDock ? 88 : 100)
     }
 
     /// A divider goes where one file ends and another begins, when a PDF is involved
@@ -177,14 +179,18 @@ struct FilmstripBarView: View {
         return a?.documentID != b?.documentID
     }
 
-    private func cardTransform(for index: Int) -> DockCardTransform {
-        guard let pointerX = activePointerX else { return .identity }
-        let centerX = stripPadding + CGFloat(index) * (tileSize + tileSpacing) + tileSize * 0.5
-        return CanvasNavigationMath.dockCardTransform(
-            distance: pointerX - centerX,
-            influenceRadius: 108,
-            maxScale: useGlassDock ? 1.12 : 1.22,
-            maxLift: useGlassDock ? 2 : 8
+    private func dockTransforms() -> [DockCardTransform] {
+        CanvasNavigationMath.dockLayout(
+            pointerX: activePointerX,
+            count: state.queue.count,
+            tileSize: tileSize,
+            spacing: tileSpacing,
+            leadingPadding: stripPadding,
+            // A stronger, wider Dock wave: the tile under the pointer grows about a third and
+            // its neighbours follow on a smooth cosine falloff, moving aside to make room.
+            influenceRadius: 126,
+            maxScale: useGlassDock ? 1.26 : 1.34,
+            maxLift: useGlassDock ? 5 : 10
         )
     }
 
@@ -335,7 +341,7 @@ private struct ThumbnailTile: View {
             }
         }
         .scaleEffect(effectiveScale, anchor: .bottom)
-        .offset(y: transform.liftY)
+        .offset(x: transform.offsetX, y: transform.liftY)
         .animation(isDragging ? nil : .interactiveSpring(response: 0.20, dampingFraction: 0.80), value: transform)
         .animation(.easeOut(duration: 0.12), value: isSelected)
         .contentShape(Rectangle())

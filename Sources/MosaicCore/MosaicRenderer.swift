@@ -23,10 +23,11 @@ private final class SendableCIContext: @unchecked Sendable {
     let context: CIContext
 
     init() {
+        // Core Image's default working space (extended linear sRGB) holds Display P3 colours
+        // too; each output names its own colour space.
         self.context = CIContext(options: [
             .useSoftwareRenderer: false,
-            .workingColorSpace: CGColorSpaceCreateDeviceRGB(),
-            .outputColorSpace: CGColorSpaceCreateDeviceRGB()
+            .cacheIntermediates: false
         ])
     }
 }
@@ -42,17 +43,23 @@ public enum MosaicRenderer {
         CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     }
 
-    private static func makeRGBAContext(width: Int, height: Int) -> CGContext? {
+    /// The colour space pictures are kept in: their own when it is an ordinary RGB one
+    /// (sRGB, Display P3, Adobe RGB…), so wide-gamut photos and illustrations keep their
+    /// colours; sRGB for anything else (grey, CMYK, extended/HDR).
+    public static func workingColorSpace(for space: CGColorSpace?) -> CGColorSpace {
+        guard let space, space.model == .rgb, space.supportsOutput, !space.isHDR(),
+              space.name.map({ !($0 as String).lowercased().contains("extended") }) ?? true else {
+            return srgbColorSpace
+        }
+        return space
+    }
+
+    private static func makeRGBAContext(width: Int, height: Int, space: CGColorSpace? = nil) -> CGContext? {
         guard width > 0, height > 0 else { return nil }
-        return CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: srgbColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )
+        let wanted = space ?? srgbColorSpace
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: wanted, bitmapInfo: info)
+            ?? CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: srgbColorSpace, bitmapInfo: info)
     }
 
     public static func loadOrientedImage(from url: URL) throws -> CGImage {
@@ -75,7 +82,7 @@ public enum MosaicRenderer {
         guard !extent.isEmpty, extent.width > 0, extent.height > 0 else {
             return nil
         }
-        return ciContext.createCGImage(ciImage, from: extent, format: .RGBA8, colorSpace: srgbColorSpace)
+        return ciContext.createCGImage(ciImage, from: extent, format: .RGBA8, colorSpace: workingColorSpace(for: ciImage.colorSpace))
     }
 
     public static func normalizeImage(_ nsImage: NSImage) -> CGImage? {
@@ -93,7 +100,7 @@ public enum MosaicRenderer {
         if let cgImage = sourceCGImage {
             let width = cgImage.width
             let height = cgImage.height
-            guard let ctx = makeRGBAContext(width: width, height: height) else {
+            guard let ctx = makeRGBAContext(width: width, height: height, space: workingColorSpace(for: cgImage.colorSpace)) else {
                 return cgImage
             }
             ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
@@ -123,7 +130,7 @@ public enum MosaicRenderer {
         let targetWidth = max(1, Int((CGFloat(image.width) * scale).rounded()))
         let targetHeight = max(1, Int((CGFloat(image.height) * scale).rounded()))
 
-        guard let ctx = makeRGBAContext(width: targetWidth, height: targetHeight) else {
+        guard let ctx = makeRGBAContext(width: targetWidth, height: targetHeight, space: image.colorSpace) else {
             return (image, 1.0)
         }
         ctx.interpolationQuality = .high
@@ -150,7 +157,7 @@ public enum MosaicRenderer {
         guard let output = filter.outputImage?.cropped(to: extent) else {
             return nil
         }
-        return ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: srgbColorSpace)
+        return ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: workingColorSpace(for: image.colorSpace))
     }
 
     public static func makeBlurImage(from image: CGImage, radius: CGFloat) -> CGImage? {
@@ -167,7 +174,7 @@ public enum MosaicRenderer {
         guard let output = filter.outputImage?.cropped(to: extent) else {
             return nil
         }
-        return ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: srgbColorSpace)
+        return ciContext.createCGImage(output, from: extent, format: .RGBA8, colorSpace: workingColorSpace(for: image.colorSpace))
     }
 
     public static func makeSolidImage(width: Int, height: Int, granularity: MosaicGranularity) -> CGImage? {
@@ -213,7 +220,7 @@ public enum MosaicRenderer {
         let dstW = turns.isMultiple(of: 2) ? srcW : srcH
         let dstH = turns.isMultiple(of: 2) ? srcH : srcW
 
-        guard let ctx = makeRGBAContext(width: dstW, height: dstH) else {
+        guard let ctx = makeRGBAContext(width: dstW, height: dstH, space: image.colorSpace) else {
             return image
         }
         ctx.clear(CGRect(x: 0, y: 0, width: dstW, height: dstH))
@@ -241,7 +248,7 @@ public enum MosaicRenderer {
     }
 
     public static func makeSurfaceContext(drawing image: CGImage) -> CGContext? {
-        guard let ctx = makeRGBAContext(width: image.width, height: image.height) else {
+        guard let ctx = makeRGBAContext(width: image.width, height: image.height, space: image.colorSpace) else {
             return nil
         }
         let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
@@ -258,7 +265,7 @@ public enum MosaicRenderer {
     ) -> CGFloat {
         let scaledDiameter = max(1, diameter * scale)
         switch tool {
-        case .mosaic, .rectangle:
+        case .mosaic, .rectangle, .pen, .arrow:
             context.setBlendMode(.normal)
             let white = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
             context.setStrokeColor(white)
@@ -415,6 +422,14 @@ public enum MosaicRenderer {
         fallbackGranularity: MosaicGranularity,
         effectImageProvider: (MosaicEffectSpec) -> CGImage?
     ) {
+        let annotations = strokes.filter(\.isAnnotation)
+        let strokes = strokes.filter { !$0.isAnnotation }
+        // Ink always sits on top of the masking, in the order it was drawn.
+        defer {
+            for stroke in annotations {
+                drawAnnotation(stroke, into: context, scale: scale)
+            }
+        }
         guard !strokes.isEmpty,
               let runMaskContext = makeMaskContext(width: width, height: height) else {
             return
@@ -465,12 +480,75 @@ public enum MosaicRenderer {
         }
     }
 
+    // MARK: - Ink (pen and arrow)
+
+    /// Shaft (to stroke) and head (to fill) of an arrow from `a` to `b`, `width` thick.
+    public static func arrowPaths(from a: CGPoint, to b: CGPoint, width: CGFloat) -> (shaft: CGPath, head: CGPath) {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let length = max(0.001, hypot(dx, dy))
+        let ux = dx / length, uy = dy / length
+        let headLength = min(length, max(width * 4.5, 10))
+        let headHalf = headLength * 0.5
+        let base = CGPoint(x: b.x - ux * headLength * 0.85, y: b.y - uy * headLength * 0.85)
+        let back = CGPoint(x: b.x - ux * headLength, y: b.y - uy * headLength)
+        let shaft = CGMutablePath()
+        shaft.move(to: a)
+        shaft.addLine(to: base)
+        let head = CGMutablePath()
+        head.move(to: b)
+        head.addLine(to: CGPoint(x: back.x - uy * headHalf, y: back.y + ux * headHalf))
+        head.addLine(to: base)
+        head.addLine(to: CGPoint(x: back.x + uy * headHalf, y: back.y - ux * headHalf))
+        head.closeSubpath()
+        return (shaft, head)
+    }
+
+    /// Draws a pen or arrow stroke. Points are in original pixels; `scale` maps them into
+    /// the context (the preview is smaller than the original).
+    public static func drawAnnotation(_ stroke: MosaicStroke, into context: CGContext, scale: CGFloat) {
+        guard stroke.isAnnotation, let first = stroke.points.first else { return }
+        let color = (stroke.color ?? .red).cgColor
+        let width = max(1, stroke.diameter * scale)
+        func p(_ q: CGPoint) -> CGPoint { CGPoint(x: q.x * scale, y: q.y * scale) }
+
+        context.saveGState()
+        context.setBlendMode(.normal)
+        context.setStrokeColor(color)
+        context.setFillColor(color)
+        context.setLineWidth(width)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        switch stroke.tool {
+        case .arrow:
+            if let last = stroke.points.last, stroke.points.count >= 2, hypot(last.x - first.x, last.y - first.y) > 0.5 {
+                let parts = arrowPaths(from: p(first), to: p(last), width: width)
+                context.addPath(parts.shaft)
+                context.strokePath()
+                context.addPath(parts.head)
+                context.fillPath()
+            }
+        default:
+            if stroke.points.count == 1 {
+                let c = p(first)
+                context.fillEllipse(in: CGRect(x: c.x - width / 2, y: c.y - width / 2, width: width, height: width))
+            } else {
+                context.beginPath()
+                context.move(to: p(first))
+                for q in stroke.points.dropFirst() {
+                    context.addLine(to: p(q))
+                }
+                context.strokePath()
+            }
+        }
+        context.restoreGState()
+    }
+
     public static func composite(original: CGImage, mosaic: CGImage, mask: CGImage) -> CGImage? {
         let width = original.width
         let height = original.height
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
 
-        guard let ctx = makeRGBAContext(width: width, height: height) else {
+        guard let ctx = makeRGBAContext(width: width, height: height, space: original.colorSpace) else {
             return nil
         }
         ctx.clear(rect)
@@ -535,6 +613,23 @@ public enum MosaicRenderer {
         return cropImage(maskedImage, normalizedCrop: cropRect)
     }
 
+    static func flattenedOnWhite(_ image: CGImage) -> CGImage {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return image
+        default: break
+        }
+        let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        guard let ctx = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: workingColorSpace(for: image.colorSpace),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return image }
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(rect)
+        ctx.draw(image, in: rect)
+        return ctx.makeImage() ?? image
+    }
+
     public static func encodeImage(
         _ image: CGImage,
         format: ExportFormat,
@@ -553,8 +648,11 @@ public enum MosaicRenderer {
         }
 
         var options: [CFString: Any] = [:]
+        var image = image
         if format == .jpeg {
             options[kCGImageDestinationLossyCompressionQuality] = jpegQuality
+            // JPEG has no transparency: put see-through parts on white, not black.
+            image = flattenedOnWhite(image)
         }
 
         if !stripMetadata,
