@@ -14,6 +14,7 @@ final class DetectionHelperTests: XCTestCase {
     }
 
     func testSameImageInProcess() throws {
+        try requireVisionTests()
         let found = try SensitiveDetector.detect(in: phoneImage())
         XCTAssertTrue(found.contains { $0.kind == .phone }, "\(found)")
     }
@@ -35,6 +36,7 @@ final class DetectionHelperTests: XCTestCase {
 
     /// The built helper answers over the pipe and exits once its input is closed.
     func testHelperProcess() throws {
+        try requireVisionTests()
         let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
         let helper = products.appendingPathComponent(DetectionService.helperName)
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: helper.path), "helper not built")

@@ -153,10 +153,13 @@
 ```bash
 git clone https://github.com/uncat2310/CatHide.git
 cd CatHide
-swift test                                       # 运行单元测试
+swift test                                       # 运行单元测试（跳过用到 Vision 的 7 个）
+CATHIDE_VISION_TESTS=1 swift test                # 连同 Vision 识别测试一起跑
 bash Scripts/build_app.sh                        # 编译、生成图标、签名并安装 CatHide.app
 CATHIDE_UNIVERSAL=1 bash Scripts/build_app.sh    # 打 Apple Silicon + Intel 通用版（发布用）
 ```
+
+Vision 识别测试默认跳过：macOS 第一次在某个新程序里运行 Vision 文字识别时，会生成约 5 GB 的系统缓存写入，而每次改代码后跑测试都会生成新的测试程序。建议只在改动识别逻辑或发布前打开。
 
 默认安装到 `/Applications`，用 `TARGET_APP_DIR=/某个目录` 可以换位置。钥匙串里有名为 `CatHide Local Signing` 的代码签名证书时，脚本会用它签名，这样重新编译后「屏幕录制」权限不会失效；没有就用临时签名。
 

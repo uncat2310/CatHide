@@ -5,6 +5,7 @@ import XCTest
 /// An exam admission ticket: tight form rows and running text with 签字笔.
 final class ExamTicketTests: XCTestCase {
     func testNoFalseNameAndNoOverlappingBoxes() throws {
+        try requireVisionTests()
         let image = makeTextImage([
             "姓    名：张小明",
             "身份证号：430102199001011234",
