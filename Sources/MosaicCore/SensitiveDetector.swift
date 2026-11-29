@@ -6,7 +6,7 @@ import Vision
 
 /// What 自动识别 found, for the user to confirm. `rect`: original image pixels with the origin
 /// at the BOTTOM-left (the same space as strokes).
-public struct PrivacySuggestion: Identifiable, Sendable, Equatable {
+public struct PrivacySuggestion: Identifiable, Sendable, Equatable, Codable {
     public let id: Int
     public let kind: PrivacyKind
     /// What was read there (shown as the box's tooltip).
@@ -56,7 +56,7 @@ public enum SensitiveDetector {
         warmUpOnce.run()
     }
 
-    static func warmUpImage() -> CGImage {
+    public static func warmUpImage() -> CGImage {
         let w = 360, h = 80
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

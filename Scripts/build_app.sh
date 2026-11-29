@@ -43,6 +43,8 @@ mkdir -p "$BUILD_BUNDLE/Contents/Resources/zh-Hans.lproj"
 mkdir -p "$BUILD_BUNDLE/Contents/Resources/en.lproj"
 
 cp "$BIN_PATH" "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME"
+# 自动识别 runs in this helper so its text model can be released (see DetectionService).
+cp "$(dirname "$BIN_PATH")/CatHideOCR" "$BUILD_BUNDLE/Contents/MacOS/CatHideOCR"
 cp "$ICNS_PATH" "$BUILD_BUNDLE/Contents/Resources/AppIcon.icns"
 
 # SwiftPM resource bundles of dependencies (KeyboardShortcuts' localisations) go in Resources,
@@ -54,6 +56,7 @@ done
 SDK_VER="$(xcrun --show-sdk-version)"
 echo "==> Setting Mach-O SDK version to $SDK_VER for native Liquid Glass..."
 xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME" "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME"
+xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$BUILD_BUNDLE/Contents/MacOS/CatHideOCR" "$BUILD_BUNDLE/Contents/MacOS/CatHideOCR"
 
 cat > "$BUILD_BUNDLE/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" << 'STRINGS'
 "CFBundleDisplayName" = "猫猫藏藏";

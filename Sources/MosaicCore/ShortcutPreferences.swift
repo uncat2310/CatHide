@@ -75,6 +75,8 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
     case toolMosaic
     case toolRectangle
     case toolEraser
+    case toolPen
+    case toolArrow
     case toggleCrop
     case autoDetect
     case brushSmaller
@@ -107,6 +109,8 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         case .toolMosaic: "涂抹打码"
         case .toolRectangle: "框选打码"
         case .toolEraser: "橡皮擦"
+        case .toolPen: "画笔"
+        case .toolArrow: "箭头"
         case .toggleCrop: "裁剪图片"
         case .autoDetect: "自动识别隐私信息"
         case .brushSmaller: "减小笔刷"
@@ -119,7 +123,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         case .batchExport: "批量导出已打码文件"
         case .undo: "撤销"
         case .redo: "重做"
-        case .clearAll: "清空打码"
+        case .clearAll: "复原到原图"
         case .copyResult: "复制结果"
         case .pasteImage: "粘贴图片"
         case .previousImage: "上一张图片"
@@ -133,7 +137,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
 
     public var group: AppShortcutGroup {
         switch self {
-        case .toolMosaic, .toolRectangle, .toolEraser, .toggleCrop, .autoDetect, .brushSmaller, .brushLarger:
+        case .toolMosaic, .toolRectangle, .toolEraser, .toolPen, .toolArrow, .toggleCrop, .autoDetect, .brushSmaller, .brushLarger:
             .tools
         case .openImage, .removeCurrentImage, .closeToHome, .exportCurrent, .smartCompress, .batchExport:
             .file
@@ -149,6 +153,8 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         case .toolMosaic: ShortcutCombo(key: "b")
         case .toolRectangle: ShortcutCombo(key: "r")
         case .toolEraser: ShortcutCombo(key: "e")
+        case .toolPen: ShortcutCombo(key: "p")
+        case .toolArrow: ShortcutCombo(key: "l")
         case .toggleCrop: ShortcutCombo(key: "c")
         case .autoDetect: ShortcutCombo(key: "a")
         case .brushSmaller: ShortcutCombo(key: "[")

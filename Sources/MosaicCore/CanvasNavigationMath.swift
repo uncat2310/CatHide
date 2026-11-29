@@ -87,12 +87,15 @@ public enum CanvasNavigationMath {
 public struct DockCardTransform: Equatable, Sendable {
     public let scale: CGFloat
     public let liftY: CGFloat
+    /// Sideways shift that makes room for magnified neighbours, as the Dock does.
+    public let offsetX: CGFloat
 
     public static let identity = DockCardTransform(scale: 1.0, liftY: 0.0)
 
-    public init(scale: CGFloat, liftY: CGFloat) {
+    public init(scale: CGFloat, liftY: CGFloat, offsetX: CGFloat = 0) {
         self.scale = scale
         self.liftY = liftY
+        self.offsetX = offsetX
     }
 }
 
@@ -112,6 +115,53 @@ public extension CanvasNavigationMath {
             scale: 1.0 + (maxScale - 1.0) * falloff,
             liftY: -maxLift * falloff
         )
+    }
+
+    /// Dock-style layout for a row of square tiles: each tile grows with its distance to the
+    /// pointer, and its neighbours move aside by exactly the extra width, so the gaps stay the
+    /// same and nothing overlaps. The point under the pointer stays where it is.
+    ///
+    /// Each tile's extra width is spread over its own span, giving a mapping from the resting
+    /// position x to the magnified one; a tile's shift is how far its centre moves relative to
+    /// the pointer under that mapping.
+    static func dockLayout(
+        pointerX: CGFloat?,
+        count: Int,
+        tileSize: CGFloat,
+        spacing: CGFloat,
+        leadingPadding: CGFloat,
+        influenceRadius: CGFloat,
+        maxScale: CGFloat,
+        maxLift: CGFloat
+    ) -> [DockCardTransform] {
+        guard count > 0 else { return [] }
+        guard let pointerX else { return Array(repeating: .identity, count: count) }
+        let step = tileSize + spacing
+        let lefts = (0..<count).map { leadingPadding + CGFloat($0) * step }
+        let base = lefts.map {
+            dockCardTransform(
+                distance: pointerX - ($0 + tileSize / 2),
+                influenceRadius: influenceRadius,
+                maxScale: maxScale,
+                maxLift: maxLift
+            )
+        }
+        let extra = base.map { tileSize * ($0.scale - 1) }
+
+        func magnified(_ x: CGFloat) -> CGFloat {
+            var result = x
+            for j in 0..<count where extra[j] > 0 {
+                result += extra[j] * min(1, max(0, (x - lefts[j]) / tileSize))
+            }
+            return result
+        }
+
+        let pointerShift = magnified(pointerX) - pointerX
+        return (0..<count).map { i in
+            let center = lefts[i] + tileSize / 2
+            let shift = magnified(center) - center - pointerShift
+            return DockCardTransform(scale: base[i].scale, liftY: base[i].liftY, offsetX: shift)
+        }
     }
 
     static func filmstripIndex(

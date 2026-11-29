@@ -34,6 +34,13 @@ public final class MosaicDocumentState {
     public var currentIndex: Int = 0
 
     public var tool: MosaicTool = .mosaic
+    /// Pen / arrow colour and width, remembered between launches.
+    public var inkColor: InkColor = InkColor(rawValue: UserDefaults.standard.string(forKey: "catHide.inkColor") ?? "") ?? .red {
+        didSet { UserDefaults.standard.set(inkColor.rawValue, forKey: "catHide.inkColor") }
+    }
+    public var inkWidth: InkWidth = InkWidth(rawValue: UserDefaults.standard.string(forKey: "catHide.inkWidth") ?? "") ?? .medium {
+        didSet { UserDefaults.standard.set(inkWidth.rawValue, forKey: "catHide.inkWidth") }
+    }
     public var brushSize: CGFloat = 36
     public var granularity: MosaicGranularity = .medium
     public var effectStyle: MosaicEffectStyle = .blur
@@ -191,7 +198,31 @@ public final class MosaicDocumentState {
     }
 
     public var canUndo: Bool {
-        !strokes.isEmpty && suggestions == nil
+        suggestions == nil && (!strokes.isEmpty || pendingRestoreUndo != nil)
+    }
+
+    /// 复原: there is something to take back to the original picture.
+    public var canRestore: Bool {
+        suggestions == nil && !isCropping && hasImage
+            && (!strokes.isEmpty || !cropRect.isFull || rotationQuarterTurns != 0)
+    }
+
+    /// What 复原 removed, so one 撤销 brings it all back. Only for the item it was made on,
+    /// and only until something else is edited.
+    private struct RestoreSnapshot {
+        let itemID: UUID
+        let strokes: [MosaicStroke]
+        let redoStack: [MosaicStroke]
+        let cropRect: NormalizedCropRect
+        let rotationQuarterTurns: Int
+    }
+
+    private var restoreSnapshot: RestoreSnapshot?
+
+    private var pendingRestoreUndo: RestoreSnapshot? {
+        guard let restoreSnapshot, queue.indices.contains(currentIndex),
+              queue[currentIndex].id == restoreSnapshot.itemID else { return nil }
+        return restoreSnapshot
     }
 
     /// Committed strokes plus the selected suggestions (a preview until 应用).
@@ -255,6 +286,12 @@ public final class MosaicDocumentState {
         return true
     }
 
+    /// Line width of the pen / arrow in original pixels.
+    public var inkWidthInOriginalPixels: CGFloat {
+        guard let originalImage else { return 4 }
+        return inkWidth.pixels(forImageWidth: originalImage.width, height: originalImage.height)
+    }
+
     public var brushDiameterInOriginalPixels: CGFloat {
         guard let originalImage else { return brushSize }
         let maxDim = CGFloat(max(originalImage.width, originalImage.height))
@@ -314,7 +351,7 @@ public final class MosaicDocumentState {
         syncCurrentQueueItem(resetExportedIfChanged: false)
         let firstInsertedIndex = queue.count
         queue.append(contentsOf: items)
-        SensitiveDetector.warmUp()
+        DetectionService.shared.warmUp()
         currentIndex = firstInsertedIndex
         activateItem(at: firstInsertedIndex)
         startThumbnailGeneration()
@@ -334,7 +371,7 @@ public final class MosaicDocumentState {
         queue = items
         currentIndex = 0
         activateItem(at: 0)
-        SensitiveDetector.warmUp()
+        DetectionService.shared.warmUp()
         startThumbnailGeneration()
         startImagePreloading(around: 0)
         if items.count > 1 {
@@ -369,7 +406,7 @@ public final class MosaicDocumentState {
         )
         queue = [item]
         currentIndex = 0
-        SensitiveDetector.warmUp()
+        DetectionService.shared.warmUp()
         let spec = MosaicEffectSpec(style: item.effectStyle, granularity: item.granularity)
         let entry = Self.makePreparedEntry(
             from: cgImage,
@@ -388,20 +425,22 @@ public final class MosaicDocumentState {
     }
 
     /// A screenshot sent to the editor: added after the current list instead of replacing it.
-    public func openCapturedImage(_ image: CGImage, fileName: String) {
-        guard hasImage else {
-            loadImage(image, fileName: fileName)
-            return
-        }
+    /// `strokes` are marks made in the capture window; they stay editable here.
+    public func openCapturedImage(_ image: CGImage, fileName: String, strokes: [MosaicStroke] = []) {
         let item = MosaicQueueItem(
             sourceURL: nil,
             fileName: fileName,
+            strokes: strokes,
             granularity: granularity,
             effectStyle: effectStyle,
             inMemoryImage: image,
             thumbnail: MosaicRenderer.makeThumbnail(from: image)
         )
-        appendQueueItems([item])
+        if hasImage {
+            appendQueueItems([item])
+        } else {
+            loadQueue([item])
+        }
     }
 
     private func startThumbnailGeneration() {
@@ -786,6 +825,7 @@ public final class MosaicDocumentState {
 
     public func commitStroke(_ stroke: MosaicStroke) {
         guard !stroke.points.isEmpty || stroke.rect != nil else { return }
+        restoreSnapshot = nil
         strokes.append(stroke)
         redoStack.removeAll()
         syncCurrentQueueItem()
@@ -793,7 +833,19 @@ public final class MosaicDocumentState {
 
     /// One step back; strokes added together (one 自动识别 apply) go back together.
     public func undo() {
-        guard suggestions == nil, let last = strokes.popLast() else { return }
+        guard suggestions == nil else { return }
+        if let snapshot = pendingRestoreUndo {
+            restoreSnapshot = nil
+            applyEditState(
+                strokes: snapshot.strokes,
+                redoStack: snapshot.redoStack,
+                cropRect: snapshot.cropRect,
+                rotationQuarterTurns: snapshot.rotationQuarterTurns
+            )
+            showToast("已撤销复原")
+            return
+        }
+        guard let last = strokes.popLast() else { return }
         redoStack.append(last)
         if let group = last.group {
             while let prev = strokes.last, prev.group == group {
@@ -816,13 +868,54 @@ public final class MosaicDocumentState {
         syncCurrentQueueItem()
     }
 
+    /// 复原: back to the picture as it was opened — no masks, marks, crop or rotation.
+    /// One 撤销 brings everything back.
+    public func restoreOriginal() {
+        guard canRestore, queue.indices.contains(currentIndex) else { return }
+        restoreSnapshot = RestoreSnapshot(
+            itemID: queue[currentIndex].id,
+            strokes: strokes,
+            redoStack: redoStack,
+            cropRect: cropRect,
+            rotationQuarterTurns: rotationQuarterTurns
+        )
+        applyEditState(strokes: [], redoStack: [], cropRect: .full, rotationQuarterTurns: 0)
+        showToast("已复原到原图，按撤销可找回")
+    }
+
+    /// Kept for the menu item and its shortcut.
     public func clearAll() {
-        guard !strokes.isEmpty, suggestions == nil else { return }
-        strokes.removeAll()
-        redoStack.removeAll()
+        restoreOriginal()
+    }
+
+    private func applyEditState(
+        strokes newStrokes: [MosaicStroke],
+        redoStack newRedo: [MosaicStroke],
+        cropRect newCrop: NormalizedCropRect,
+        rotationQuarterTurns newRotation: Int
+    ) {
+        guard queue.indices.contains(currentIndex) else { return }
+        let rotationChanged = newRotation != rotationQuarterTurns
+        strokes = newStrokes
+        redoStack = newRedo
+        cropRect = newCrop
+        draftCropRect = newCrop
+        rotationQuarterTurns = newRotation
+        queue[currentIndex].strokes = newStrokes
+        queue[currentIndex].redoStack = newRedo
+        queue[currentIndex].cropRect = newCrop
+        queue[currentIndex].rotationQuarterTurns = newRotation
+        if rotationChanged {
+            // The picture is stored turned; prepare it again the right way round.
+            preparedImageCache.removeValue(forKey: queue[currentIndex].id)
+            activateItem(at: currentIndex)
+            if let preview = previewOriginalImage {
+                queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: preview)
+            }
+        }
         maskRevision += 1
+        zoomMode = .fit
         syncCurrentQueueItem()
-        showToast("已清空所有打码")
     }
 
     public func closeAllImages() {
@@ -1008,6 +1101,7 @@ public final class MosaicDocumentState {
 
     public func applyCrop() {
         guard isCropping else { return }
+        restoreSnapshot = nil
         let changed = draftCropRect != cropRect
         cropRect = draftCropRect
         isCropping = false
@@ -1333,9 +1427,7 @@ public final class MosaicDocumentState {
         busyMessage = "正在识别敏感信息…"
         defer { busyMessage = nil }
         do {
-            let found = try await Task.detached(priority: .userInitiated) {
-                try SensitiveDetector.detect(in: image)
-            }.value
+            let found = try await DetectionService.shared.detect(in: image)
             guard queue.indices.contains(currentIndex), queue[currentIndex].id == itemID else { return }
             // Only what is inside the crop.
             let visible = cropRect.isFull
@@ -1411,10 +1503,11 @@ public final class MosaicDocumentState {
             let found: [PrivacySuggestion]
             let size: (Int, Int)
             do {
-                (found, size) = try await Task.detached(priority: .userInitiated) {
-                    let page = try Self.loadSourceImage(for: item)
-                    return (try SensitiveDetector.detect(in: page), (page.width, page.height))
+                let page = try await Task.detached(priority: .userInitiated) {
+                    try Self.loadSourceImage(for: item)
                 }.value
+                found = try await DetectionService.shared.detect(in: page)
+                size = (page.width, page.height)
             } catch {
                 showToast("识别失败：\(error.localizedDescription)")
                 break

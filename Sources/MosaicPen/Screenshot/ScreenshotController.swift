@@ -67,8 +67,8 @@ final class ScreenshotController {
             defer { self.isStarting = false }
             do {
                 let screens = try await ScreenCapture.freezeAllScreens()
-                let session = CaptureSession(screens: screens) { [weak self] image, scale, action in
-                    self?.finish(image: image, scale: scale, action: action)
+                let session = CaptureSession(screens: screens) { [weak self] image, marks, scale, action in
+                    self?.finish(image: image, marks: marks, scale: scale, action: action)
                 }
                 self.session = session
                 session.show()
@@ -80,7 +80,7 @@ final class ScreenshotController {
         }
     }
 
-    private func finish(image: CGImage?, scale: CGFloat, action: CaptureAction?) {
+    private func finish(image: CGImage?, marks: [CapturePixelMark], scale: CGFloat, action: CaptureAction?) {
         session = nil
         defer { Self.returnFreedMemory() }
         guard let image, let action else {
@@ -95,7 +95,20 @@ final class ScreenshotController {
             save(image, scale: scale)
         case .edit:
             previousApp = nil
-            AppDelegate.openInEditor(image, fileName: ScreenshotOutput.defaultFileName())
+            AppDelegate.openInEditor(image, fileName: ScreenshotOutput.defaultFileName(), strokes: marks.map(Self.stroke))
+        }
+    }
+
+    /// Overlay marks become ordinary editor strokes: undoable one by one, and hidden while
+    /// holding 对比原图.
+    private static func stroke(_ mark: CapturePixelMark) -> MosaicStroke {
+        switch mark.kind {
+        case .pen:
+            MosaicStroke(tool: .pen, diameter: mark.width, points: mark.points, color: .red)
+        case .arrow:
+            MosaicStroke(tool: .arrow, diameter: mark.width, points: mark.points, color: .red)
+        case .mosaic:
+            MosaicStroke(tool: .mosaic, diameter: mark.width, points: mark.points, effectStyle: .mosaic, granularity: .fine)
         }
     }
 
@@ -135,6 +148,11 @@ final class ScreenshotController {
     }
 
     private func askForPermission() {
+        // The welcome window has the permission step with live status and a relaunch button.
+        if AppDelegate.openWelcomeAction != nil {
+            AppDelegate.showWelcome()
+            return
+        }
         // The first call shows the system prompt; later calls do nothing, so explain it ourselves.
         ScreenCapture.requestPermission()
         NSApp.activate(ignoringOtherApps: true)
@@ -176,6 +194,7 @@ struct MenuBarLabel: View {
         let settings = openSettings
         AppDelegate.openMainWindowAction = { open(id: "main") }
         AppDelegate.openSettingsAction = { settings() }
+        AppDelegate.openWelcomeAction = { open(id: WelcomeView.windowID) }
     }
 }
 

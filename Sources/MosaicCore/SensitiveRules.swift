@@ -5,7 +5,7 @@ import Foundation
 // version (src/lib/sensitive.ts) so both apps suggest the same things. Text and boxes come from
 // Apple Vision (SensitiveDetector.swift); everything runs on this Mac.
 
-public enum PrivacyKind: String, CaseIterable, Identifiable, Sendable {
+public enum PrivacyKind: String, CaseIterable, Identifiable, Sendable, Codable {
     case phone, email, id, card, address, name, birth, plate, social, number, code
 
     public var id: String { rawValue }
