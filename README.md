@@ -8,7 +8,7 @@
 
 原生 SwiftUI 应用，完全离线运行，图片不会离开你的电脑。
 
-[下载最新版](https://github.com/uncat2310/CatHide/releases/latest) · macOS 14+ · Apple Silicon 与 Intel 通用 · [Windows 版](https://github.com/uncat2310/CatHide-Windows) · MIT
+[下载最新版](https://github.com/uncat2310/CatHide/releases/latest) · macOS 14+ · Apple Silicon 与 Intel 通用 · [Windows 版](https://github.com/uncat2310/CatHide-Windows) · [MITNC-1.0](LICENSE)
 
 <img src="docs/screenshots/light.png" alt="猫猫藏藏主界面：聊天截图里的地址和电话被马赛克，付款码被模糊，订单号被黑框遮住，一个红色箭头指向订单号">
 
@@ -185,4 +185,4 @@ docs/screenshots/  README 截图
 
 ## 许可
 
-[MIT](LICENSE)。截图里的聊天记录和快递面单都是虚构的演示内容。
+[MITNC-1.0](LICENSE)。截图里的聊天记录和快递面单都是虚构的演示内容。
