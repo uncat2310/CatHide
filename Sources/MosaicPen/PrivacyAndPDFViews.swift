@@ -22,19 +22,11 @@ struct SuggestionPill: View {
                 .foregroundStyle(Color.primary.opacity(0.85))
                 .fixedSize()
 
-            HStack(spacing: 5) {
-                ForEach(session.kinds) { kind in
-                    let ids = session.ids(of: kind)
-                    let on = ids.filter { !session.off.contains($0) }.count
-                    SuggestionChip(
-                        title: kind.title,
-                        count: on > 0 && on < ids.count ? "\(on)/\(ids.count)" : "\(ids.count)",
-                        isOn: on > 0
-                    ) {
-                        state.toggleSuggestions(ids, on: on == 0)
-                    }
-                    .help(on > 0 ? "这一类全部不打码" : "这一类全部打码")
-                }
+            ViewThatFits(in: .horizontal) {
+                categories.fixedSize()
+                ScrollView(.horizontal) { categories }
+                    .frame(minWidth: 80, maxWidth: 360)
+                    .frame(height: 36)
             }
 
             if docPages > 1 {
@@ -43,51 +35,54 @@ struct SuggestionPill: View {
                     state.setSuggestionsWholeDocument(!session.wholeDocument)
                 }
                 .help(session.wholeDocument
-                      ? "其余 \(docPages - 1) 页也会自动识别并打码（关掉的类别除外），之后可以逐页检查"
+                      ? "按所选类别处理全部页面"
                       : "只打码当前页")
             }
 
             divider
 
-            LiquidGlassSegmentedControl(
-                options: MosaicEffectStyle.allCases,
-                selection: Binding(get: { state.effectStyle }, set: { state.setEffectStyle($0) })
-            ) { style in
-                Text(style.shortTitle)
-            }
-            .frame(width: 150)
-            .help("打码效果")
+            MaskEffectControls(state: state)
 
             divider
 
             Button("取消") {
                 state.cancelSuggestions()
             }
-            .buttonStyle(.borderless)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Color.primary.opacity(0.75))
+            .buttonStyle(ToolButtonStyle(text: true))
             .keyboardShortcut(.cancelAction)
             .help("取消 (Esc)")
 
             Button(applyTitle) {
                 Task { await state.applySuggestions() }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            .buttonStyle(ToolButtonStyle(primary: true, text: true))
             .keyboardShortcut(.defaultAction)
             .disabled(session.pickedCount == 0 && !wholeDoc)
-            .help("应用 (↩)，撤销一次即可全部还原")
+            .help("应用打码 (↩)")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .floatingGlassCapsule()
     }
 
-    private var divider: some View {
-        Rectangle()
-            .fill(Color.primary.opacity(0.16))
-            .frame(width: 1, height: 16)
+    private var categories: some View {
+        HStack(spacing: 5) {
+            ForEach(session.kinds) { kind in
+                let ids = session.ids(of: kind)
+                let on = ids.filter { !session.off.contains($0) }.count
+                SuggestionChip(
+                    title: kind.title,
+                    count: on > 0 && on < ids.count ? "\(on)/\(ids.count)" : "\(ids.count)",
+                    isOn: on > 0
+                ) {
+                    state.toggleSuggestions(ids, on: on == 0)
+                }
+                .help(on > 0 ? "跳过此类" : "选中此类")
+            }
+        }
     }
+
+    private var divider: some View { ToolDivider() }
 }
 
 private struct SuggestionChip: View {
@@ -97,36 +92,18 @@ private struct SuggestionChip: View {
     var showsCheck = false
     let action: () -> Void
 
-    @State private var isHovering = false
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                if showsCheck && isOn {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
-                }
+                if isOn && showsCheck { Image(systemName: "checkmark") }
                 Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                if let count {
-                    Text(count)
-                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                        .opacity(0.75)
-                }
+                if let count { Text(count).monospacedDigit() }
             }
-            .foregroundStyle(isOn ? Color.white : Color.primary.opacity(0.7))
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(
-                Capsule().fill(isOn ? Color.accentColor : Color.primary.opacity(isHovering ? 0.12 : 0.07))
-            )
-            .overlay(
-                Capsule().strokeBorder(isOn ? Color.clear : Color.primary.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-            )
-            .contentShape(Capsule())
+            .font(.callout.weight(.medium))
+            .fixedSize()
         }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
+        .buttonStyle(ToolButtonStyle(selected: isOn, side: 32, text: true))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
@@ -136,10 +113,10 @@ enum PDFPasswordPrompt {
     static func ask(fileName: String, wrongBefore: Bool) -> String? {
         let alert = NSAlert()
         alert.messageText = wrongBefore ? "密码不正确，请重试" : "「\(fileName)」已加密"
-        alert.informativeText = "请输入打开这个 PDF 的密码。密码只用于在本机打开文件，不会保存。"
+        alert.informativeText = "输入 PDF 密码。密码仅在本机使用，不会保存。"
         alert.alertStyle = wrongBefore ? .warning : .informational
         alert.addButton(withTitle: "打开")
-        alert.addButton(withTitle: "跳过此文件")
+        alert.addButton(withTitle: "跳过")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.placeholderString = "密码"
         alert.accessoryView = field
@@ -165,7 +142,7 @@ final class PDFExportAccessoryController: NSObject {
         self.onChange = onChange
         popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.addItems(withTitles: [
-            "PDF（整个文件，共 \(pageCount) 页）",
+            "PDF（全部 \(pageCount) 页）",
             "PNG（仅当前页）",
             "JPEG（仅当前页）",
         ])
@@ -203,8 +180,8 @@ struct InkControls: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 5) {
-                ForEach(InkColor.allCases) { color in
+            HStack(spacing: 0) {
+                ForEach(InkColor.allCases.contains(state.inkColor) ? InkColor.allCases : InkColor.allCases + [state.inkColor]) { color in
                     InkSwatch(color: color, isSelected: state.inkColor == color) {
                         state.inkColor = color
                     }
@@ -250,7 +227,9 @@ private struct InkSwatch: View {
                 )
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ToolButtonStyle(side: 30))
+        .accessibilityLabel(color.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(color.title)
     }
 }
@@ -291,7 +270,7 @@ struct CompareOriginalButton: View {
                 }
         )
         .disabled(state.isCropping)
-        .help("按住对比原图（或按住 \\ 键）")
+        .help("按住查看原图 (\\)")
     }
 }
 
@@ -299,6 +278,7 @@ struct CompareOriginalButton: View {
 struct ExportChooser: View {
     var state: MosaicDocumentState
     var shortcutStore: ShortcutStore
+    let onPin: () -> Void
     let onExport: () -> Void
     let onBatch: () -> Void
     let onCompress: () -> Void
@@ -307,16 +287,14 @@ struct ExportChooser: View {
         VStack(alignment: .leading, spacing: 2) {
             ExportChoiceRow(
                 symbol: state.currentPDFPage == nil ? "photo" : "doc.richtext",
-                title: state.currentPDFPage == nil ? "导出当前图片…" : "导出当前 PDF…",
-                detail: "原分辨率，可选 PNG / JPEG",
+                title: state.currentPDFPage == nil ? "导出图片…" : "导出 PDF…",
                 shortcut: shortcutStore.combo(for: .exportCurrent).displayString,
                 action: onExport
             )
             if state.isMultiImageMode {
                 ExportChoiceRow(
                     symbol: "square.stack",
-                    title: "批量导出…",
-                    detail: "已修改的 \(state.batchExportCount) 个文件一次导出",
+                    title: state.batchExportCount == 0 ? "批量导出…" : "批量导出（\(state.batchExportCount)）…",
                     shortcut: shortcutStore.combo(for: .batchExport).displayString,
                     action: onBatch
                 )
@@ -324,9 +302,15 @@ struct ExportChooser: View {
             }
             Divider().padding(.vertical, 3)
             ExportChoiceRow(
+                symbol: Feature.pin.icon,
+                title: Feature.pin.title,
+                shortcut: "",
+                action: onPin
+            )
+            .disabled(state.suggestions != nil)
+            ExportChoiceRow(
                 symbol: "arrow.down.right.and.arrow.up.left",
                 title: "智能压缩…",
-                detail: "自动选格式和质量，复制或保存更小的图",
                 shortcut: shortcutStore.combo(for: .smartCompress).displayString,
                 action: onCompress
             )
@@ -339,7 +323,6 @@ struct ExportChooser: View {
 private struct ExportChoiceRow: View {
     let symbol: String
     let title: String
-    let detail: String
     let shortcut: String
     let action: () -> Void
     @State private var hovering = false
@@ -352,10 +335,7 @@ private struct ExportChoiceRow: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .frame(width: 26, height: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 13, weight: .medium))
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
+                Text(title).font(.body)
                 Spacer(minLength: 6)
                 Text(shortcut)
                     .font(.system(size: 11).monospacedDigit())
@@ -390,6 +370,6 @@ struct AppearanceToggleButton: View {
         } label: {
             Label("外观主题", systemImage: current.systemImage)
         }
-        .help("当前：\(current.title)（点击切换为\(current.next.title)）")
+        .help("切换至\(current.next.title)")
     }
 }

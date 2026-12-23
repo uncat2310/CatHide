@@ -14,7 +14,6 @@ final class DetectionHelperTests: XCTestCase {
     }
 
     func testSameImageInProcess() throws {
-        try requireVisionTests()
         let found = try SensitiveDetector.detect(in: phoneImage())
         XCTAssertTrue(found.contains { $0.kind == .phone }, "\(found)")
     }
@@ -23,20 +22,21 @@ final class DetectionHelperTests: XCTestCase {
         let image = phoneImage()
         let pipe = Pipe()
         // A pipe holds only 64 KB: write from another thread, as the app and helper do.
-        let data = OCRWire.request(for: image)
+        let data = try OCRWire.request(for: image)
         let writer = pipe.fileHandleForWriting
         DispatchQueue.global().async { try? writer.write(contentsOf: data) }
         let back = try XCTUnwrap(OCRWire.readRequest(from: pipe.fileHandleForReading))
-        XCTAssertEqual(back.width, 700); XCTAssertEqual(back.height, 420)
+        XCTAssertEqual(back.image.width, 700); XCTAssertEqual(back.image.height, 420)
         let s = PrivacySuggestion(id: 3, kind: .phone, text: "13800138000", rect: CGRect(x: 1, y: 2, width: 3, height: 4))
         let out = Pipe()
-        try out.fileHandleForWriting.write(contentsOf: OCRWire.response([s]))
-        XCTAssertEqual(OCRWire.readResponse(from: out.fileHandleForReading), [s])
+        var page = RecognizedPage()
+        page.masks = [s]
+        try out.fileHandleForWriting.write(contentsOf: OCRWire.response(page))
+        XCTAssertEqual(OCRWire.readResponse(from: out.fileHandleForReading)?.masks, [s])
     }
 
     /// The built helper answers over the pipe and exits once its input is closed.
     func testHelperProcess() throws {
-        try requireVisionTests()
         let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
         let helper = products.appendingPathComponent(DetectionService.helperName)
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: helper.path), "helper not built")
@@ -46,11 +46,11 @@ final class DetectionHelperTests: XCTestCase {
         p.standardInput = input
         p.standardOutput = output
         try p.run()
-        let request = OCRWire.request(for: phoneImage())
+        let request = try OCRWire.request(for: phoneImage())
         let writer = input.fileHandleForWriting
         DispatchQueue.global().async { try? writer.write(contentsOf: request) }
         let found = try XCTUnwrap(OCRWire.readResponse(from: output.fileHandleForReading))
-        XCTAssertTrue(found.contains { $0.kind == .phone }, "\(found)")
+        XCTAssertTrue(found.masks.contains { $0.kind == .phone }, "\(found)")
         try input.fileHandleForWriting.close()
         p.waitUntilExit()
         XCTAssertEqual(p.terminationStatus, 0)

@@ -30,25 +30,13 @@ struct LiquidGlassZoomControl: View {
     private let lensWidth: CGFloat = 34
 
     var body: some View {
-        let trackFill = colorScheme == .dark
-            ? Color.white.opacity(0.09)
-            : Color.black.opacity(0.075)
-        let trackStroke = Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.11)
-        let innerHeight: CGFloat = 24
+        let innerHeight: CGFloat = 28
 
         ZStack(alignment: .leading) {
-            Capsule()
-                .fill(trackFill)
-                .overlay(
-                    Capsule()
-                        .strokeBorder(trackStroke, lineWidth: 0.5)
-                )
-                .zIndex(0)
-
             HStack(spacing: 0) {
                 zoneView(zone: .minus, width: sideWidth, height: innerHeight) {
                     Image(systemName: "minus.magnifyingglass")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                 }
 
                 zoneView(zone: .fit, width: centerWidth, height: innerHeight) {
@@ -58,7 +46,7 @@ struct LiquidGlassZoomControl: View {
 
                 zoneView(zone: .plus, width: sideWidth, height: innerHeight) {
                     Image(systemName: "plus.magnifyingglass")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                 }
             }
             .padding(.horizontal, trackPadding)
@@ -78,7 +66,7 @@ struct LiquidGlassZoomControl: View {
                 .zIndex(2)
             }
         }
-        .frame(width: totalWidth, height: 28)
+        .frame(width: totalWidth, height: 32)
         .contentShape(Capsule())
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
@@ -132,7 +120,7 @@ struct LiquidGlassZoomControl: View {
                     }
                 }
         )
-        .help("点击 - / + 缩放，点击中间适应窗口，或按住左右拖动无极缩放")
+        .help("左右拖动可缩放")
     }
 
     private func zone(forX x: CGFloat) -> Zone {
@@ -155,8 +143,8 @@ struct LiquidGlassZoomControl: View {
         let isHovered = !isDragging && hoverZone == zone
         let isPressed = !isDragging && pressedZone == zone
         let pressFill: Color = isPressed
-            ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08)
-            : .clear
+            ? Color.primary.opacity(0.24)
+            : Color.primary.opacity(isHovered ? 0.13 : 0)
 
         content()
             .foregroundStyle(Color.primary.opacity(isHovered || isPressed ? 1.0 : 0.76))
@@ -165,6 +153,17 @@ struct LiquidGlassZoomControl: View {
                 Capsule()
                     .fill(pressFill)
             )
+            .help(zone == .fit ? "适应窗口，左右拖动可缩放" : zone == .minus ? "缩小" : "放大")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(zone == .fit ? "适应窗口，当前 " + zoomLabel : zone == .minus ? "缩小" : "放大")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                switch zone {
+                case .fit: onZoomFit()
+                case .minus: onZoomOut()
+                case .plus: onZoomIn()
+                }
+            }
             .scaleEffect(isPressed ? 0.94 : 1.0)
             .animation(.easeOut(duration: 0.12), value: isHovered)
             .animation(.easeOut(duration: 0.10), value: isPressed)

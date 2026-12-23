@@ -11,7 +11,6 @@ struct SmartCompressSheet: View {
 
     @State private var rendered: CGImage?
     @State private var results: [Bool: SmartCompressor.Result] = [:]
-    @State private var isWorking = true
     @State private var failed = false
 
     private var result: SmartCompressor.Result? { results[halveSize] }
@@ -34,7 +33,7 @@ struct SmartCompressSheet: View {
                 } else {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("正在比较不同格式和质量…")
+                        Text("正在压缩…")
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
@@ -43,17 +42,16 @@ struct SmartCompressSheet: View {
 
             Toggle(isOn: $halveSize) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("尺寸缩小一半")
+                    Text("宽高减半")
                     Text(halveHint)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .toggleStyle(.checkbox)
-            .onChange(of: halveSize) { _, _ in compute() }
 
             HStack {
-                Text("打码会先合成到图片里，原文件不会被修改。")
+                Text("保留原文件")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -68,15 +66,28 @@ struct SmartCompressSheet: View {
         }
         .padding(20)
         .frame(width: 460)
-        .onAppear {
-            rendered = state.renderFinalImage()
-            compute()
+        .task(id: halveSize) {
+            let half = halveSize
+            failed = false
+            if rendered == nil { rendered = state.renderFinalImage() }
+            guard let rendered else { failed = true; return }
+            guard results[half] == nil else { return }
+            let original = results[false]?.originalBytes
+            let request = Task.detached(priority: .userInitiated) {
+                SmartCompressor.compress(rendered, halveSize: half, knownOriginalBytes: original)
+            }
+            let result = await withTaskCancellationHandler {
+                await request.value
+            } onCancel: { request.cancel() }
+            guard !Task.isCancelled else { return }
+            if let result { results[half] = result }
+            else { failed = true }
         }
     }
 
     private var halveHint: String {
         guard let rendered else { return "" }
-        return "\(rendered.width) × \(rendered.height) → \(rendered.width / 2) × \(rendered.height / 2)，Retina 截图发聊天时看起来差不多，体积明显更小"
+        return "\(rendered.width) × \(rendered.height) → \(rendered.width / 2) × \(rendered.height / 2)"
     }
 
     @ViewBuilder
@@ -103,7 +114,7 @@ struct SmartCompressSheet: View {
             }
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
                 GridRow {
-                    Text("识别为").foregroundStyle(.secondary)
+                    Text("类型").foregroundStyle(.secondary)
                     Text(r.content.title)
                 }
                 GridRow {
@@ -116,33 +127,8 @@ struct SmartCompressSheet: View {
                 }
             }
             .font(.system(size: 12.5))
-            Text(reason(r))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, minHeight: 86, alignment: .leading)
-    }
-
-    private func reason(_ r: SmartCompressor.Result) -> String {
-        switch r.format {
-        case .png: "文字和界面用 JPEG 会出现毛边，所以保持无损 PNG。"
-        case .pngPalette: "图片颜色很少，换成调色板 PNG，画面完全不变。"
-        case .jpeg: "已选出看不出差别的最低质量；照片用 JPEG 体积小得多。"
-        }
-    }
-
-    private func compute() {
-        let halve = halveSize
-        guard results[halve] == nil, let rendered else { return }
-        isWorking = true
-        Task {
-            let r = await Task.detached(priority: .userInitiated) {
-                SmartCompressor.compress(rendered, halveSize: halve)
-            }.value
-            if let r { results[halve] = r } else { failed = true }
-            isWorking = false
-        }
     }
 
     private var baseName: String {
@@ -193,7 +179,7 @@ struct SmartCompressHost: ViewModifier {
                 SmartCompressSheet(state: state)
             }
             .onReceive(NotificationCenter.default.publisher(for: .catHideSmartCompress)) { _ in
-                if state.hasImage && !state.isCropping {
+                if state.canShareCurrentPage {
                     isPresented = true
                 }
             }

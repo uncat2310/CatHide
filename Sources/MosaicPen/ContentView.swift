@@ -1,4 +1,5 @@
 import AppKit
+import KeyboardShortcuts
 import MosaicCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -6,14 +7,17 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var translation: InlineTranslation?
+    @State private var compactTools = false
     @State private var showCompressSheet = false
     @State private var showExportChooser = false
     @Bindable var state: MosaicDocumentState
     var shortcutStore: ShortcutStore
-    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("catHide.suppressLaunchGuide") private var suppressLaunchGuide = false
     @AppStorage("catHide.appearance") private var appearanceRawValue = AppAppearance.system.rawValue
     @AppStorage("catHide.lastExportFormat") private var lastExportFormatRaw = ExportFormat.png.rawValue
+    @State private var isReading = false
     @State private var currentFitScale: CGFloat = 1.0
     @State private var isDropTargeted = false
     @State private var showGuideSheet = false
@@ -27,16 +31,7 @@ struct ContentView: View {
     @State private var pendingDropURLs: [URL] = []
     @State private var pendingDropItems: [MosaicQueueItem] = []
 
-    @State private var showUpdateAlert = false
-    @State private var updateAlertTitle = ""
-    @State private var updateAlertMessage = ""
-    @State private var updateReleaseURL: URL?
-
     private static let lastExportDirectoryKey = "catHide.lastExportDirectory"
-
-    private var currentAppearance: AppAppearance {
-        AppAppearance(rawValue: appearanceRawValue) ?? .system
-    }
 
     private var preferredExportFormat: ExportFormat {
         ExportFormat(rawValue: lastExportFormatRaw) ?? .png
@@ -45,7 +40,7 @@ struct ContentView: View {
     private var zoomLabel: String {
         switch state.zoomMode {
         case .fit:
-            return "适应"
+            return isReading ? "适宽" : "适应"
         case .custom(let value):
             return "\(Int((value * 100).rounded()))%"
         }
@@ -71,78 +66,117 @@ struct ContentView: View {
         state.isMultiImageMode && !state.isCropping && (!isZoomedBeyondFit || state.isFilmstripExpandedWhileZoomed)
     }
 
-    var body: some View {
+    @State private var sideTool: Feature?
+    @State private var sideImage: CGImage?
+    @State private var sampler: PaletteSelection?
+
+    private func closeSideTool() {
+        sideTool = nil
+        sideImage = nil
+        sampler = nil
+    }
+
+    private func toggleSideTool(_ feature: Feature) {
+        if sideTool == feature { closeSideTool(); return }
+        guard state.busyMessage == nil, !state.isCropping, state.suggestions == nil else { return }
+        state.endTranslationPreview()
+        guard let image = state.renderFinalImage() else { return }
+        sideImage = image
+        sampler = feature == .palette ? PaletteSelection(image) : nil
+        sideTool = feature
+    }
+
+    @ViewBuilder private var editorSideTool: some View {
+        if let sideImage, let sideTool {
+            Group {
+                if sideTool == .ocr {
+                    ReadingView(image: sideImage, close: closeSideTool)
+                } else if let sampler {
+                    PaletteView(model: sampler, useInk: closeSideTool, close: closeSideTool)
+                }
+            }
+            .frame(width: 336)
+            .padding(.trailing, 12)
+            .padding(.top, 8)
+            .padding(.bottom, showsExpandedFilmstrip ? 150 : 76)
+        }
+    }
+
+    private var workspace: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .bottom) {
                 if state.hasImage {
-                    MosaicCanvasView(state: state, currentFitScale: $currentFitScale)
-                        .clipped()
-                        .ignoresSafeArea(.container, edges: .top)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    HStack(spacing: 0) {
+                        MosaicCanvasView(state: state, currentFitScale: $currentFitScale, isReading: $isReading, sampler: sampler)
+                            .clipped()
+                            .ignoresSafeArea(.container, edges: .top)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        editorSideTool
+                    }
                 } else {
                     emptyDropView
                         .ignoresSafeArea(.container, edges: .top)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                FloatingGlassGroup(spacing: 10) {
-                    VStack(spacing: 2) {
-                        if let busy = state.busyMessage {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text(busy)
-                                    .font(.callout.weight(.medium))
-                            }
+                // Each toolbar has its own material. A shared glass container
+                // joins adjacent controls as the filmstrip or a status appears.
+                VStack(spacing: 2) {
+                    if let busy = state.busyMessage {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(busy)
+                                .font(.callout.weight(.medium))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .floatingGlassCapsule()
+                        .padding(.bottom, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if let toast = state.toastMessage {
+                        Text(toast)
+                            .font(.callout.weight(.medium))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 8)
                             .floatingGlassCapsule()
                             .padding(.bottom, 8)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
-                        } else if let toast = state.toastMessage {
-                            Text(toast)
-                                .font(.callout.weight(.medium))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .floatingGlassCapsule()
-                                .padding(.bottom, 8)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
-                                .allowsHitTesting(false)
-                        }
+                            .allowsHitTesting(false)
+                    }
 
-                        if state.hasImage {
-                            if state.isCropping {
-                                floatingCropPill
-                            } else if let session = state.suggestions {
-                                SuggestionPill(state: state, session: session)
-                            } else {
-                                floatingControlPill
-                            }
+                    if state.hasImage {
+                        if state.isCropping {
+                            floatingCropPill
+                        } else if let session = state.suggestions {
+                            SuggestionPill(state: state, session: session)
+                        } else {
+                            floatingControlPill
                         }
+                    }
 
-                        if state.isMultiImageMode && !state.isCropping {
-                            if isZoomedBeyondFit && !state.isFilmstripExpandedWhileZoomed {
-                                CollapsedFilmstripPill(positionText: state.queuePositionText) {
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                                        state.isFilmstripExpandedWhileZoomed = true
-                                    }
+                    if state.isMultiImageMode && !state.isCropping {
+                        if isZoomedBeyondFit && !state.isFilmstripExpandedWhileZoomed {
+                            CollapsedFilmstripPill(positionText: state.queuePositionText) {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                    state.isFilmstripExpandedWhileZoomed = true
                                 }
-                                .padding(.top, 6)
-                                .transition(.scale(scale: 0.9).combined(with: .opacity))
-                            } else {
-                                FilmstripBarView(
-                                    state: state,
-                                    shortcutStore: shortcutStore,
-                                    useGlassDock: isZoomedBeyondFit,
-                                    onCollapse: isZoomedBeyondFit ? {
-                                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                                            state.isFilmstripExpandedWhileZoomed = false
-                                        }
-                                    } : nil
-                                )
-                                .padding(.top, isZoomedBeyondFit ? 6 : 0)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
                             }
+                            .padding(.top, 6)
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
+                        } else {
+                            FilmstripBarView(
+                                state: state,
+                                shortcutStore: shortcutStore,
+                                onAdd: { openImagePanel() },
+                                onCollapse: isZoomedBeyondFit ? {
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                        state.isFilmstripExpandedWhileZoomed = false
+                                    }
+                                } : nil
+                            )
+                            .padding(.top, 10)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
                 }
@@ -167,6 +201,24 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.18), value: state.toastMessage)
         .animation(.easeOut(duration: 0.18), value: state.busyMessage)
         .animation(.spring(response: 0.26, dampingFraction: 0.86), value: state.suggestions != nil)
+        .onChange(of: state.currentItem?.id) { _, _ in closeSideTool() }
+        .onChange(of: state.suggestions != nil) { _, active in if active { closeSideTool() } }
+        .onReceive(NotificationCenter.default.publisher(for: .catHideSideTool)) { note in
+            if (note.object as? MosaicDocumentState) === state, let feature = note.userInfo?["tool"] as? Feature {
+                toggleSideTool(feature)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .catHideToggleTranslation)) { note in
+            if (note.object as? MosaicDocumentState) === state { toggleTranslation() }
+        }
+        .onChange(of: state.translationID) { _, id in
+            if id == nil { translation?.cancel(); translation = nil }
+        }
+        .onDisappear {
+            translation?.cancel()
+            translation = nil
+            state.endTranslationPreview()
+        }
         .onChange(of: isZoomedBeyondFit) { _, zoomed in
             if !zoomed {
                 state.isFilmstripExpandedWhileZoomed = false
@@ -174,10 +226,19 @@ struct ContentView: View {
         }
         .onChange(of: state.isCropping) { _, cropping in
             if cropping {
+                closeSideTool()
                 state.isFilmstripExpandedWhileZoomed = false
                 state.isComparingOriginal = false
             }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 944 } action: { compactTools = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            state.isComparingOriginal = false
+        }
+    }
+
+    var body: some View {
+        workspace
         .navigationTitle("")
         .transparentWindowToolbar()
         .toolbar {
@@ -188,7 +249,7 @@ struct ContentView: View {
                     } label: {
                         Label("返回", systemImage: "chevron.left")
                     }
-                    .help("关闭图片并返回主界面 (\(shortcutStore.combo(for: .closeToHome).displayString))")
+                    .help("关闭全部并返回首页 (\(shortcutStore.combo(for: .closeToHome).displayString))")
 
                     Button {
                         openImagePanel()
@@ -198,8 +259,17 @@ struct ContentView: View {
                     }
                     .disabled(state.isCropping)
                     .help("打开图片、PDF 或文件夹 (\(shortcutStore.combo(for: .openImage).displayString))")
+                }
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .navigation)
+                }
+                ToolbarItemGroup(placement: .navigation) {
+                    Button("复制图片", systemImage: "doc.on.doc") {
+                        if !state.copyToPasteboard() { state.showToast("无法复制图片，请重试") }
+                    }
+                    .disabled(!state.canShareCurrentPage)
+                    .help("复制图片 (\(shortcutStore.combo(for: .copyResult).displayString))")
 
-                    // One plain button; its popover offers 单张 / 批量导出 and 智能压缩.
                     Button {
                         showExportChooser = true
                     } label: {
@@ -207,22 +277,27 @@ struct ContentView: View {
                             .offset(y: -1)
                             .accessibilityLabel("导出")
                     }
-                    .disabled(state.isCropping)
+                    .disabled(!state.canShareCurrentPage)
                     .help("导出 (\(shortcutStore.combo(for: .exportCurrent).displayString))")
                     .popover(isPresented: $showExportChooser, arrowEdge: .bottom) {
                         ExportChooser(
                             state: state,
                             shortcutStore: shortcutStore,
+                            onPin: {
+                                showExportChooser = false
+                                if let image = state.renderFinalImage() { Feature.pin.open(image) }
+                            },
                             onExport: { showExportChooser = false; saveImagePanel() },
                             onBatch: { showExportChooser = false; batchExportPanel() },
                             onCompress: { showExportChooser = false; showCompressSheet = true }
                         )
                     }
-
                     AppearanceToggleButton(state: state, appearanceRawValue: $appearanceRawValue)
                 }
 
-
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.flexible, placement: .primaryAction)
+                }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         state.undo()
@@ -230,7 +305,7 @@ struct ContentView: View {
                         Label("撤销", systemImage: "arrow.uturn.backward")
                     }
                     .disabled(state.isCropping || !state.canUndo)
-                    .help("撤销上一笔 (\(shortcutStore.combo(for: .undo).displayString))")
+                    .help("撤销 (\(shortcutStore.combo(for: .undo).displayString))")
 
                     Button {
                         state.redo()
@@ -246,16 +321,15 @@ struct ContentView: View {
                         Label("复原", systemImage: "arrow.counterclockwise")
                     }
                     .disabled(!state.canRestore)
-                    .help("复原到原图：去掉所有打码、标注、裁剪和旋转，按撤销可找回 (\(shortcutStore.combo(for: .clearAll).displayString))")
+                    .help("恢复原图，可撤销 (\(shortcutStore.combo(for: .clearAll).displayString))")
                 }
 
-                // Two capsules on the right: history (撤销 重做 复原) and picture tools.
+                // Keep history separate from image actions.
                 if #available(macOS 26.0, *) {
                     ToolbarSpacer(.fixed, placement: .primaryAction)
                 }
 
                 ToolbarItemGroup(placement: .primaryAction) {
-
                     Button {
                         if state.suggestions != nil {
                             state.cancelSuggestions()
@@ -263,15 +337,25 @@ struct ContentView: View {
                             Task { await state.startAutoDetect() }
                         }
                     } label: {
-                        Image(systemName: "text.viewfinder")
+                        Image(systemName: Feature.redact.icon)
                             .foregroundStyle(state.suggestions != nil ? Color.accentColor : Color.primary)
-                            .accessibilityLabel("自动识别")
+                            .accessibilityLabel("识别隐私并打码")
                     }
                     .disabled(!state.canAutoDetect)
                     .help(state.suggestions != nil
                           ? "取消自动识别 (Esc)"
-                          : "自动识别隐私信息：手机号、地址、姓名、证件号、二维码… (\(shortcutStore.combo(for: .autoDetect).displayString))")
+                          : "识别隐私信息 (\(shortcutStore.combo(for: .autoDetect).displayString))")
 
+                    imageAction(.ocr)
+                    imageAction(.translate)
+                    imageAction(.palette)
+                    imageAction(.pin)
+                }
+
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
                     Button {
                         if state.isCropping {
                             state.cancelCrop()
@@ -288,25 +372,20 @@ struct ContentView: View {
                             .accessibilityLabel("裁剪")
                     }
                     .disabled(!state.canCrop && !state.isCropping)
-                    .help(state.currentPDFPage != nil ? "PDF 页面保持原尺寸，不能裁剪" : "裁剪与旋转 (\(shortcutStore.combo(for: .toggleCrop).displayString))")
+                    .help(state.currentPDFPage != nil ? "PDF 不支持裁剪" : "裁剪与旋转 (\(shortcutStore.combo(for: .toggleCrop).displayString))")
 
                     CompareOriginalButton(state: state)
                 }
 
             }
 
-            // With a picture open the toolbar needs the room (主题 stays in the 视图 menu).
             if !state.hasImage {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    let next = currentAppearance.next
-                    appearanceRawValue = next.rawValue
-                    state.showToast("外观：\(next.title)")
-                } label: {
-                    Label("外观主题", systemImage: currentAppearance.systemImage)
+                if #available(macOS 26.0, *) {
+                    ToolbarSpacer(.flexible, placement: .primaryAction)
                 }
-                .help("当前：\(currentAppearance.title)（点击切换为\(currentAppearance.next.title)）")
-            }
+                ToolbarItem(placement: .primaryAction) {
+                    AppearanceToggleButton(state: state, appearanceRawValue: $appearanceRawValue)
+                }
             }
         }
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
@@ -329,12 +408,12 @@ struct ContentView: View {
             openImagePanel()
         }
         .onReceive(NotificationCenter.default.publisher(for: .catHideExportImage)) { _ in
-            if state.hasImage {
+            if state.canShareCurrentPage {
                 saveImagePanel()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .catHideBatchExport)) { _ in
-            if state.isMultiImageMode && !state.isCropping {
+            if state.isMultiImageMode && state.canShareCurrentPage {
                 batchExportPanel()
             }
         }
@@ -343,19 +422,19 @@ struct ContentView: View {
                 requestCloseToHome()
             }
         }
-        .alert("还有 \(state.unsavedCount) 张已编辑的图片或页面未导出", isPresented: $showUnsavedCloseAlert) {
-            Button("仍然返回", role: .destructive) {
+        .alert("有 \(state.unsavedCount) 项修改未导出", isPresented: $showUnsavedCloseAlert) {
+            Button("丢弃修改并返回", role: .destructive) {
                 state.closeAllImages()
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("返回主界面后，未导出的打码和裁剪修改将会丢失。")
+            Text("返回首页将丢失未导出的修改。")
         }
-        .confirmationDialog("当前已有打开的文件", isPresented: $showDropChoiceDialog, titleVisibility: .visible) {
-            Button("追加到当前列表") {
+        .confirmationDialog("如何导入新文件？", isPresented: $showDropChoiceDialog, titleVisibility: .visible) {
+            Button("追加") {
                 commitPendingDrop(append: true)
             }
-            Button("替换为新文件", role: .destructive) {
+            Button("替换当前文件", role: .destructive) {
                 commitPendingDrop(append: false)
             }
             Button("取消", role: .cancel) {
@@ -363,7 +442,7 @@ struct ContentView: View {
                 pendingDropItems.removeAll()
             }
         } message: {
-            Text("是否将新拖入的文件追加到当前列表，还是直接替换？")
+            if state.hasUnsavedChanges { Text("替换将丢失未导出的修改。") }
         }
         .onReceive(NotificationCenter.default.publisher(for: .catHideZoomIn)) { _ in
             if state.hasImage {
@@ -378,11 +457,6 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .catHideShowGuide)) { _ in
             isLaunchGuide = false
             showGuideSheet = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .catHideCheckUpdates)) { _ in
-            Task { @MainActor in
-                await performUpdateCheck()
-            }
         }
         .modifier(SmartCompressHost(state: state, isPresented: $showCompressSheet))
         .onAppear {
@@ -408,50 +482,88 @@ struct ContentView: View {
                 onClose: { showGuideSheet = false }
             )
         }
-        .alert(updateAlertTitle, isPresented: $showUpdateAlert) {
-            if let updateReleaseURL {
-                Button("前往下载") {
-                    NSWorkspace.shared.open(updateReleaseURL)
-                }
-                Button("稍后再说", role: .cancel) {}
-            } else {
-                Button("好", role: .cancel) {}
-            }
-        } message: {
-            Text(updateAlertMessage)
+    }
+
+    private func toggleTranslation() {
+        closeSideTool()
+        if state.translationID != nil {
+            state.endTranslationPreview()
+            return
         }
+        guard !state.isCropping, state.suggestions == nil, state.busyMessage == nil,
+              let image = state.renderFinalImage() else { return }
+        let id = state.beginTranslationPreview()
+        let model = InlineTranslation(image: image) { [weak state] output in
+            state?.updateTranslationPreview(output, id: id)
+        }
+        model.showDraft = { [weak state] image in state?.updateTranslationDraft(image, id: id) }
+        translation = model
+        model.start()
+    }
+
+    private func imageAction(_ feature: Feature) -> some View {
+        let shortcut = feature.editorAction.map { " (\(shortcutStore.combo(for: $0).displayString))" } ?? ""
+        return Button(feature.title, systemImage: feature.icon) {
+            if feature == .translate { toggleTranslation(); return }
+            if feature == .ocr || feature == .palette { toggleSideTool(feature); return }
+            guard let image = state.renderFinalImage() else {
+                state.showToast("无法读取当前图片，请重试")
+                return
+            }
+            feature.open(image)
+        }
+        .disabled(feature == .pin ? !state.canShareCurrentPage :
+                  (state.isCropping || state.suggestions != nil || state.busyMessage != nil))
+        .help(feature == .translate && state.translationID != nil ? "关闭翻译" + shortcut : feature.title + shortcut)
+        .foregroundStyle(sideTool == feature ? Color.accentColor : Color.primary)
+        .accessibilityAddTraits(sideTool == feature || feature == .translate && state.translationID != nil ? .isSelected : [])
     }
 
     private var floatingControlPill: some View {
-        HStack(spacing: 10) {
-            LiquidGlassSegmentedControl(options: MosaicTool.allCases, selection: toolSelection) { tool in
-                HStack(spacing: 3.5) {
-                    Image(systemName: tool.systemImage)
-                        .font(.system(size: 11))
-                    Text(tool.title)
+        HStack(spacing: 12) {
+            if let translation, state.translationID != nil {
+                EditorTranslationBar(model: translation, compare: state.isComparingOriginal) {
+                    state.endTranslationPreview()
                 }
-            }
-            .frame(width: 290)
-
-            Rectangle()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 1, height: 16)
-
-            // Sliding across the tool switcher swaps these: a short blur-crossfade while the
-            // pill eases to its new width, instead of a hard flash.
-            ZStack {
-                if state.tool.isAnnotation {
-                    InkControls(state: state)
-                        .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
-                } else {
-                    maskControls
-                        .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
+                Button("精修译图", systemImage: "slider.horizontal.3") {
+                    guard let image = state.translatedPage else { return }
+                    state.openCapturedImage(image, fileName: "译图.png")
                 }
-            }
+                .buttonStyle(ToolButtonStyle(side: 42, text: true))
+                .disabled(state.translatedPage == nil)
+                .help("添加为新图，保留原图")
+                .floatingGlassCapsule()
+            } else {
+                HStack(spacing: compactTools ? 8 : 12) {
+                    LiquidGlassSegmentedControl(options: MosaicTool.allCases, selection: toolSelection) { tool in
+                        HStack(spacing: 4) {
+                            Image(systemName: tool.systemImage)
+                                .font(.system(size: compactTools ? 15 : 13, weight: .medium))
+                            if !compactTools { Text(tool.title) }
+                        }
+                        .accessibilityLabel(tool.title)
+                        .help(toolHelp(tool))
+                    }
+                    .frame(width: compactTools ? 180 : 312)
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 1, height: 16)
+                    ToolDivider()
+
+                    // Sliding across the tool switcher swaps these: a short blur-crossfade while the
+                    // pill eases to its new width, instead of a hard flash.
+                    ZStack {
+                        if state.tool.isAnnotation {
+                            InkControls(state: state)
+                                .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
+                        } else {
+                            maskControls
+                                .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 48)
+                .floatingGlassCapsule()
+            }
 
             LiquidGlassZoomControl(
                 zoomLabel: zoomLabel,
@@ -465,10 +577,22 @@ struct ContentView: View {
                     state.isPointerOverFloatingControls = isHoveringBottomControls || active
                 }
             )
+            .padding(.horizontal, 6)
+            .frame(height: state.translationID == nil ? 48 : 42)
+            .floatingGlassCapsule()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .floatingGlassCapsule()
+        .transaction { if reduceMotion { $0.animation = nil } }
+    }
+
+    private func toolHelp(_ tool: MosaicTool) -> String {
+        let action: AppShortcutAction = switch tool {
+        case .mosaic: .toolMosaic
+        case .rectangle: .toolRectangle
+        case .eraser: .toolEraser
+        case .pen: .toolPen
+        case .arrow: .toolArrow
+        }
+        return "\(tool.title) (\(shortcutStore.combo(for: action).displayString))"
     }
 
     /// Switching between a masking tool and pen / arrow animates the whole pill (controls and
@@ -489,81 +613,39 @@ struct ContentView: View {
     /// 笔刷 size and 打码 style, for the masking tools.
     private var maskControls: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Text("笔刷")
-                    .fixedSize()
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.primary.opacity(0.85))
-
-                Circle()
-                    .fill(state.tool == .eraser ? Color.primary.opacity(0.28) : Color.primary.opacity(0.85))
-                    .overlay {
-                        if state.tool == .eraser {
-                            Circle()
-                                .strokeBorder(
-                                    Color.primary.opacity(0.85),
-                                    style: StrokeStyle(lineWidth: 1, dash: [2, 2])
-                                )
-                        }
+            if state.tool != .rectangle {
+                HStack(spacing: 6) {
+                    if !compactTools {
+                        Text("笔刷").fixedSize().font(.callout.weight(.medium))
                     }
-                    .frame(width: indicatorDiameter, height: indicatorDiameter)
-                    .frame(width: 18, height: 18)
-
-                Slider(
-                    value: $state.brushSize,
-                    in: MosaicDocumentState.minBrushSize...MosaicDocumentState.maxBrushSize
-                )
-                .frame(width: 84)
-                .help("拖动无极调节笔刷大小（\(shortcutStore.combo(for: .brushSmaller).displayString) / \(shortcutStore.combo(for: .brushLarger).displayString) 快捷键）")
-
-                BrushSizeInputView(state: state)
-            }
-            .disabled(state.tool == .rectangle)
-            .opacity(state.tool == .rectangle ? 0.42 : 1.0)
-
-            Rectangle()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 1, height: 16)
-
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(MosaicEffectStyle.allCases) { style in
-                        Button {
-                            state.setEffectStyle(style)
-                        } label: {
-                            HStack {
-                                Label(style.title, systemImage: style.systemImage)
-                                if state.effectStyle == style {
-                                    Image(systemName: "checkmark")
-                                }
+                    Circle()
+                        .fill(state.tool == .eraser ? Color.primary.opacity(0.28) : Color.primary.opacity(0.85))
+                        .overlay {
+                            if state.tool == .eraser {
+                                Circle()
+                                    .strokeBorder(
+                                        Color.primary.opacity(0.85),
+                                        style: StrokeStyle(lineWidth: 1, dash: [2, 2])
+                                    )
                             }
                         }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: state.effectStyle.systemImage)
-                            .font(.system(size: 11))
-                        Text(state.effectStyle.shortTitle)
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(Color.primary.opacity(0.88))
-                    .frame(width: 60, height: 24)
-                    .contentShape(Capsule())
-                }
-                .menuStyle(.borderlessButton)
-                .help("切换打码样式（马赛克 / 高斯模糊 / 纯色遮挡）")
+                        .frame(width: indicatorDiameter, height: indicatorDiameter)
+                        .frame(width: 18, height: 18)
 
-                LiquidGlassSegmentedControl(
-                    options: MosaicGranularity.allCases,
-                    selection: Binding(
-                        get: { state.granularity },
-                        set: { state.setGranularity($0) }
+                    Slider(
+                        value: $state.brushSize,
+                        in: MosaicDocumentState.minBrushSize...MosaicDocumentState.maxBrushSize
                     )
-                ) { item in
-                    Text(item.title(for: state.effectStyle))
+                    .frame(width: compactTools ? 58 : 88)
+                    .accessibilityLabel("笔刷大小")
+                    .help("笔刷大小（\(shortcutStore.combo(for: .brushSmaller).displayString) / \(shortcutStore.combo(for: .brushLarger).displayString)）")
+
+                    BrushSizeInputView(state: state)
                 }
-                .frame(width: 86)
-                .help(state.effectStyle == .solid ? "纯色预设（黑 / 灰 / 白）" : "打码强度（小 / 中 / 大）")
+            }
+            if state.tool == .mosaic { ToolDivider() }
+            if state.tool != .eraser {
+                MaskEffectControls(state: state)
             }
         }
     }
@@ -581,50 +663,30 @@ struct ContentView: View {
             }
             .frame(width: 238)
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 1, height: 16)
+            ToolDivider()
 
-            Button {
-                state.rotateClockwiseInCrop()
-            } label: {
-                Label("旋转 90°", systemImage: "rotate.right")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(Color.primary.opacity(0.88))
-            .help("顺时针旋转 90°")
-
-            Button {
-                state.resetDraftCrop()
-            } label: {
-                Text("还原")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(state.draftCropRect.isFull ? Color.primary.opacity(0.32) : Color.primary.opacity(0.88))
-            .disabled(state.draftCropRect.isFull)
-
-            Rectangle()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 1, height: 16)
-
-            Button("取消") {
-                state.cancelCrop()
-            }
-            .buttonStyle(.borderless)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Color.primary.opacity(0.75))
-
-            Button("完成") {
-                state.applyCrop()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+            Button("旋转 90°", systemImage: "rotate.right") { state.rotateClockwiseInCrop() }
+                .buttonStyle(ToolButtonStyle(text: true))
+                .help("顺时针旋转 90°")
+            Button("还原") { state.resetDraftCrop() }
+                .buttonStyle(ToolButtonStyle(text: true))
+                .disabled(state.draftCropRect.isFull)
+                .help("恢复完整裁剪范围")
+            ToolDivider()
+            Button("取消") { state.cancelCrop() }
+                .buttonStyle(ToolButtonStyle(text: true))
+                .keyboardShortcut(.cancelAction)
+                .help("取消裁剪 (Esc)")
+            Button("完成") { state.applyCrop() }
+                .buttonStyle(ToolButtonStyle(primary: true, text: true))
+                .keyboardShortcut(.defaultAction)
+                .help("应用裁剪 (Return)")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .frame(minHeight: 36)
+        .padding(.vertical, 6)
         .floatingGlassCapsule()
+        .transaction { if reduceMotion { $0.animation = nil } }
     }
 
     private var indicatorDiameter: CGFloat {
@@ -633,68 +695,55 @@ struct ContentView: View {
         return 6 + ratio * 11
     }
 
+    private func homeAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .medium))
+                    .symbolRenderingMode(.monochrome)
+                    .frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+                Text(title).font(.body.weight(.medium))
+            }
+            .frame(width: 94)
+        }
+        .buttonStyle(ToolButtonStyle(side: 38, text: true))
+        .accessibilityLabel(title)
+    }
+
     private var emptyDropView: some View {
-        let surfaceColor = colorScheme == .dark
-            ? Color(red: 0.11, green: 0.11, blue: 0.12)
-            : Color(red: 0.985, green: 0.985, blue: 0.992)
-
-        return ZStack {
-            surfaceColor
-
-            VStack(spacing: 20) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 84, height: 84)
-                    .scaleEffect(isDropTargeted ? 1.06 : 1.0)
-                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.10), radius: 12, y: 4)
-
-                VStack(spacing: 6) {
-                    Text(isDropTargeted ? "松开即可导入" : "拖放图片、PDF 或文件夹到此处开始打码")
-                        .font(.title3.weight(.medium))
-
-                    Text("支持单张或多张图片、PDF（含加密 PDF）和整个文件夹")
-                        .font(.callout)
+        ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            VStack(spacing: 24) {
+                VStack(spacing: 8) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 112, height: 112)
+                        .scaleEffect(isDropTargeted && !reduceMotion ? 1.06 : 1)
+                        .accessibilityHidden(true)
+                    Text(isDropTargeted ? "松开导入" : "猫猫藏藏")
+                        .font(.largeTitle.bold())
+                    Text("拖入图片、PDF 或文件夹")
+                        .font(.body)
                         .foregroundStyle(.secondary)
                 }
-
-                FloatingGlassGroup(spacing: 14) {
-                    HStack(spacing: 14) {
-                        Button {
-                            openImagePanel()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .frame(width: 16, height: 16)
-                                    .foregroundStyle(Color.accentColor)
-                                Text("打开文件…")
-                                    .fontWeight(.medium)
-                            }
-                            .frame(width: 136)
-                        }
-                        .homeGlassButtonStyle()
-
-                        Button {
-                            state.pasteFromPasteboard()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "doc.on.clipboard")
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .frame(width: 16, height: 16)
-                                    .foregroundStyle(.secondary)
-                                Text("粘贴剪贴板")
-                                    .fontWeight(.medium)
-                            }
-                            .frame(width: 136)
-                        }
-                        .homeGlassButtonStyle()
-                    }
+                HStack(spacing: 3) {
+                    homeAction("打开", symbol: "folder") { openImagePanel() }
+                        .help("打开图片、PDF 或文件夹 (\(shortcutStore.combo(for: .openImage).displayString))")
+                    ToolDivider()
+                    homeAction("粘贴", symbol: "clipboard") { state.pasteFromPasteboard() }
+                        .help("从剪贴板粘贴 (\(shortcutStore.combo(for: .pasteImage).displayString))")
+                    ToolDivider()
+                    homeAction("截图", symbol: "camera") { ScreenshotController.shared.start() }
+                        .help("截图、长截图或录屏 " + (KeyboardShortcuts.getShortcut(for: .screenshot)?.description ?? ""))
                 }
-                .padding(.top, 2)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .floatingGlassCapsule()
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("开始操作")
             }
-            .offset(y: -4)
         }
         .overlay {
             if isDropTargeted {
@@ -740,32 +789,12 @@ struct ContentView: View {
         panel.prompt = "打开"
 
         if panel.runModal() == .OK, !panel.urls.isEmpty {
-            state.loadImages(from: panel.urls)
+            if state.hasImage {
+                state.appendImages(from: panel.urls)
+            } else {
+                state.loadImages(from: panel.urls)
+            }
         }
-    }
-
-    private func performUpdateCheck() async {
-        let result = await UpdateChecker.checkForUpdates()
-        switch result {
-        case .notConfigured(let currentVersion):
-            updateAlertTitle = "当前版本 v\(currentVersion)"
-            updateAlertMessage = "尚未绑定 GitHub 仓库。将仓库地址（如 owner/repo）填入 Info.plist 的 CatHideGitHubRepo 后，即可自动检查 GitHub Releases 更新。"
-            updateReleaseURL = nil
-        case .upToDate(let currentVersion):
-            updateAlertTitle = "已是最新版本"
-            updateAlertMessage = "当前版本 v\(currentVersion) 已经是最新版本。"
-            updateReleaseURL = nil
-        case .updateAvailable(let currentVersion, let latestVersion, let releaseURL, let releaseNotes):
-            updateAlertTitle = "发现新版本 \(latestVersion)"
-            let notesPreview = releaseNotes.isEmpty ? "" : "\n\n\(releaseNotes)"
-            updateAlertMessage = "当前版本：v\(currentVersion)，最新版本：\(latestVersion)。\(notesPreview)"
-            updateReleaseURL = releaseURL
-        case .failed(let message):
-            updateAlertTitle = "检查更新失败"
-            updateAlertMessage = message
-            updateReleaseURL = nil
-        }
-        showUpdateAlert = true
     }
 
     private func requestCloseToHome() {
@@ -809,7 +838,7 @@ struct ContentView: View {
     }
 
     private func saveImagePanel() {
-        if let page = state.currentPDFPage {
+        if state.translationID == nil, let page = state.currentPDFPage {
             savePDFPanel(page: page)
             return
         }
@@ -849,7 +878,7 @@ struct ContentView: View {
         panel.directoryURL = rememberedExportDirectoryURL() ?? page.url.deletingLastPathComponent()
         panel.nameFieldStringValue = state.suggestedExportFileName(fileExtension: "pdf", wholePDF: true)
         panel.prompt = "导出"
-        panel.message = "导出的 PDF 只含图像：被遮住的文字不会留在文件里，也无法再被选中或搜索。"
+        panel.message = "导出后仅保留图像，文字无法选中或搜索。"
 
         let total = state.pageNumber?.total ?? 1
         let accessory = PDFExportAccessoryController(pageCount: total) { choice in
@@ -882,7 +911,7 @@ struct ContentView: View {
 
     private func batchExportPanel() {
         guard state.modifiedCount > 0 else {
-            state.showToast("当前没有已打码或编辑过的图片")
+            state.showToast("暂无已编辑的图片")
             return
         }
 
@@ -894,7 +923,7 @@ struct ContentView: View {
         panel.canCreateDirectories = true
         panel.directoryURL = rememberedExportDirectoryURL() ?? state.sourceURL?.deletingLastPathComponent()
         panel.prompt = "导出到此文件夹"
-        panel.message = "将批量导出 \(state.batchExportCount) 个已编辑文件（编辑过的 PDF 各导出为一个只含图像的 PDF）"
+        panel.message = "导出 \(state.batchExportCount) 个文件，PDF 仅保留图像。"
 
         var chosenFormat: ExportFormat = initialFormat
         let formatAccessory = ExportFormatAccessoryController(initialFormat: initialFormat) { selectedFormat in
@@ -1060,7 +1089,7 @@ private final class ExportFormatAccessoryController: NSObject {
         let label = NSTextField(labelWithString: "导出格式：")
         label.translatesAutoresizingMaskIntoConstraints = false
         popup.translatesAutoresizingMaskIntoConstraints = false
-        popup.addItems(withTitles: ["PNG（无损）", "JPEG（较小体积）"])
+        popup.addItems(withTitles: ["PNG（无损）", "JPEG（体积小）"])
         popup.selectItem(at: initialFormat == .jpeg ? 1 : 0)
 
         container.addSubview(label)
@@ -1119,20 +1148,5 @@ private struct CollapsedFilmstripPill: View {
             isHovering = hovering
         }
         .help("点击展开多图预览栏")
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func homeGlassButtonStyle() -> some View {
-        if #available(macOS 26.0, *) {
-            self
-                .buttonStyle(.glass)
-                .controlSize(.large)
-        } else {
-            self
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-        }
     }
 }

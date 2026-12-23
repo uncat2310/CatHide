@@ -88,9 +88,8 @@ final class SensitiveRulesTests: XCTestCase {
     }
 
     func testWarmUpTakesTheColdStart() throws {
-        try requireVisionTests()
         let t0 = Date()
-        _ = try SensitiveDetector.detect(in: SensitiveDetector.warmUpImage())
+        _ = try SensitiveDetector.detect(in: makeTextImage(["电话 Test 123"]))
         let cold = Date().timeIntervalSince(t0)
         let page = makeTextImage(["收件人：林小满", "手机：13912345678"])
         let t1 = Date()
@@ -135,7 +134,6 @@ func drawText(_ lines: [String], in ctx: CGContext, height: CGFloat, lineHeight:
 
 final class SensitiveDetectorTests: XCTestCase {
     func testFindsTextOnAnImage() throws {
-        try requireVisionTests()
         let image = makeTextImage([
             "收件人：林小满",
             "手机：13912345678",
@@ -187,7 +185,6 @@ final class PDFSupportTests: XCTestCase {
 
     @MainActor
     func testOpenRenderDetectAndExport() async throws {
-        try requireVisionTests()
         let url = dir.appendingPathComponent("测试.pdf")
         Self.writeTextPDF(to: url, pages: 3)
 
@@ -291,7 +288,6 @@ final class PDFSupportTests: XCTestCase {
 
     @MainActor
     func testRotatedPageRendersUpright() throws {
-        try requireVisionTests()
         let plain = dir.appendingPathComponent("plain.pdf")
         Self.writeTextPDF(to: plain, pages: 2)
         let doc = try XCTUnwrap(PDFDocument(url: plain))

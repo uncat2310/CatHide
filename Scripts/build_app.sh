@@ -4,19 +4,28 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 
+# Installing is opt-in outside an existing ROG setup. A disconnected
+# external disk must never redirect an upgrade into /Applications.
 if [[ -z "${TARGET_APP_DIR:-}" ]]; then
-    if [[ -d "/Volumes/ROG/Applications" && -w "/Volumes/ROG/Applications" ]]; then
+    if [[ -d /Volumes/ROG/Applications && -w /Volumes/ROG/Applications ]]; then
         TARGET_APP_DIR="/Volumes/ROG/Applications"
     else
-        TARGET_APP_DIR="/Applications"
+        CATHIDE_PACKAGE_ONLY=1
+        TARGET_APP_DIR="$PROJECT_DIR"
     fi
 fi
 APP_NAME="CatHide.app"
 BIN_NAME="CatHide"
-BUILD_BUNDLE="$PROJECT_DIR/.build/release/$APP_NAME"
+BUILD_ROOT="${CATHIDE_BUILD_ROOT:-$PROJECT_DIR/.build}"
+BUILD_BUNDLE="$BUILD_ROOT/package/$APP_NAME"
+if [[ "$BUILD_ROOT" == /Volumes/ROG/* && ! -w /Volumes/ROG/Applications ]]; then
+    echo "Error: ROG is not mounted or writable." >&2
+    exit 1
+fi
+mkdir -p "$BUILD_ROOT/package"
 INSTALL_BUNDLE="$TARGET_APP_DIR/$APP_NAME"
 
-if [[ ! -d "$TARGET_APP_DIR" || ! -w "$TARGET_APP_DIR" ]]; then
+if [[ "${CATHIDE_PACKAGE_ONLY:-0}" != 1 && ( ! -d "$TARGET_APP_DIR" || ! -w "$TARGET_APP_DIR" ) ]]; then
     echo "Error: $TARGET_APP_DIR is not mounted or not writable." >&2
     exit 1
 fi
@@ -28,19 +37,21 @@ if [[ "${CATHIDE_UNIVERSAL:-0}" == "1" ]]; then
 fi
 
 echo "==> Running release build..."
-swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
+swift build --scratch-path "$BUILD_ROOT" -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}
 
-BIN_PATH="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)/$BIN_NAME"
+BIN_PATH="$(swift build --scratch-path "$BUILD_ROOT" -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)/$BIN_NAME"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Error: compiled binary not found at $BIN_PATH" >&2
     exit 1
 fi
 
-echo "==> Generating cat + mosaic app icon..."
-ICONSET_DIR="$PROJECT_DIR/.build/AppIcon.iconset"
-ICNS_PATH="$PROJECT_DIR/.build/AppIcon.icns"
-swift "$PROJECT_DIR/Scripts/generate_icon.swift" "$ICONSET_DIR"
-iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
+ICONSET_DIR="$BUILD_ROOT/AppIcon.iconset"
+ICNS_PATH="$BUILD_ROOT/AppIcon.icns"
+if [[ ! -s "$ICNS_PATH" || "$PROJECT_DIR/Scripts/generate_icon.swift" -nt "$ICNS_PATH" || "$PROJECT_DIR/Resources/AppIconSource.png" -nt "$ICNS_PATH" ]]; then
+    echo "==> Generating cat + mosaic app icon..."
+    swift "$PROJECT_DIR/Scripts/generate_icon.swift" "$ICONSET_DIR"
+    iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
+fi
 
 echo "==> Assembling $APP_NAME bundle..."
 rm -rf "$BUILD_BUNDLE"
@@ -48,10 +59,9 @@ mkdir -p "$BUILD_BUNDLE/Contents/MacOS"
 mkdir -p "$BUILD_BUNDLE/Contents/Resources/zh-Hans.lproj"
 mkdir -p "$BUILD_BUNDLE/Contents/Resources/en.lproj"
 
-cp "$BIN_PATH" "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME"
-# 自动识别 runs in this helper so its text model can be released (see DetectionService).
-cp "$(dirname "$BIN_PATH")/CatHideOCR" "$BUILD_BUNDLE/Contents/MacOS/CatHideOCR"
 cp "$ICNS_PATH" "$BUILD_BUNDLE/Contents/Resources/AppIcon.icns"
+cp "$PROJECT_DIR/LICENSE" "$BUILD_BUNDLE/Contents/Resources/CatHide-LICENSE.txt"
+cp "$PROJECT_DIR/Resources/KeyboardShortcuts-LICENSE.txt" "$BUILD_BUNDLE/Contents/Resources/"
 
 # SwiftPM resource bundles of dependencies (KeyboardShortcuts' localisations) go in Resources,
 # where Bundle.module looks for them inside an app.
@@ -59,10 +69,16 @@ for RES_BUNDLE in "$(dirname "$BIN_PATH")"/*.bundle; do
     [[ -d "$RES_BUNDLE" ]] && ditto "$RES_BUNDLE" "$BUILD_BUNDLE/Contents/Resources/$(basename "$RES_BUNDLE")"
 done
 
-SDK_VER="$(xcrun --show-sdk-version)"
-echo "==> Setting Mach-O SDK version to $SDK_VER for native Liquid Glass..."
-xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME" "$BUILD_BUNDLE/Contents/MacOS/$BIN_NAME"
-xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$BUILD_BUNDLE/Contents/MacOS/CatHideOCR" "$BUILD_BUNDLE/Contents/MacOS/CatHideOCR"
+# Keep unstripped SwiftPM products and dSYMs for symbolication. Strip only
+# the copies being distributed, before setting the SDK version and signing.
+SDK_VER="$(xcrun --sdk macosx --show-sdk-version)"
+echo "==> Preparing executables for macOS SDK $SDK_VER..."
+for EXECUTABLE in "$BIN_NAME" CatHideOCR CatHideUpdate; do
+    DEST="$BUILD_BUNDLE/Contents/MacOS/$EXECUTABLE"
+    cp "$(dirname "$BIN_PATH")/$EXECUTABLE" "$DEST"
+    xcrun strip -S -x "$DEST"
+    xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$DEST" "$DEST"
+done
 
 cat > "$BUILD_BUNDLE/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" << 'STRINGS'
 "CFBundleDisplayName" = "猫猫藏藏";
@@ -101,9 +117,9 @@ cat > "$BUILD_BUNDLE/Contents/Info.plist" << 'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.0</string>
+    <string>2.0.0</string>
     <key>CFBundleVersion</key>
-    <string>4</string>
+    <string>5</string>
     <key>CatHideGitHubRepo</key>
     <string>uncat2310/CatHide</string>
     <key>LSHasLocalizedDisplayName</key>
@@ -112,8 +128,10 @@ cat > "$BUILD_BUNDLE/Contents/Info.plist" << 'PLIST'
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>选择录制麦克风时，将声音加入本地视频。</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>截图时需要读取屏幕画面，截图只保存在本机。</string>
+    <string>截图和录屏需要读取屏幕画面。启用第三方翻译或 AI 识图时，文字或图片将发送给所选服务。</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -147,8 +165,35 @@ else
     codesign --force --deep --sign - "$BUILD_BUNDLE"
 fi
 
+if [[ "${CATHIDE_PACKAGE_ONLY:-0}" == "1" ]]; then
+    codesign --verify --deep --strict "$BUILD_BUNDLE"
+    echo "==> Packaged: $BUILD_BUNDLE"
+    exit 0
+fi
 echo "==> Installing to $INSTALL_BUNDLE..."
-rm -rf "$INSTALL_BUNDLE"
-ditto "$BUILD_BUNDLE" "$INSTALL_BUNDLE"
+if [[ -L "$INSTALL_BUNDLE" || "$BUILD_BUNDLE" -ef "$INSTALL_BUNDLE" ]]; then
+    echo "Error: choose a separate installation directory." >&2
+    exit 1
+fi
+if [[ -e "$INSTALL_BUNDLE" ]]; then
+    installed_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INSTALL_BUNDLE/Contents/Info.plist")"
+    if [[ "$installed_id" != "com.local.cathide" ]] || pgrep -x CatHide > /dev/null; then
+        echo "Error: quit CatHide and check the installation path." >&2
+        exit 1
+    fi
+fi
+stage="$(mktemp -d "$TARGET_APP_DIR/.cathide-install.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+ditto "$BUILD_BUNDLE" "$stage/$APP_NAME"
+codesign --verify --deep --strict "$stage/$APP_NAME"
+if [[ -e "$INSTALL_BUNDLE" ]]; then
+    swift - "$stage/$APP_NAME" "$INSTALL_BUNDLE" <<'SWIFT'
+import Darwin
+guard renamex_np(CommandLine.arguments[1], CommandLine.arguments[2], UInt32(RENAME_SWAP)) == 0
+else { perror("swap"); exit(1) }
+SWIFT
+else
+    mv "$stage/$APP_NAME" "$INSTALL_BUNDLE"
+fi
 
 echo "==> Installed successfully: $INSTALL_BUNDLE"

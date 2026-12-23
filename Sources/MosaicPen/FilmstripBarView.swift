@@ -4,7 +4,7 @@ import SwiftUI
 struct FilmstripBarView: View {
     var state: MosaicDocumentState
     var shortcutStore: ShortcutStore
-    var useGlassDock: Bool = false
+    let onAdd: () -> Void
     var onCollapse: (() -> Void)? = nil
 
     @State private var hoverContentX: CGFloat?
@@ -14,7 +14,7 @@ struct FilmstripBarView: View {
     private let tileSize: CGFloat = 54
     private let tileSpacing: CGFloat = 10
     private let stripPadding: CGFloat = 8
-    private let arrowWidth: CGFloat = 28
+    private let arrowWidth: CGFloat = 36
     private let counterWidth: CGFloat = 54
 
     private var activePointerX: CGFloat? {
@@ -27,25 +27,18 @@ struct FilmstripBarView: View {
             let contentWidth = CGFloat(itemCount) * tileSize
                 + CGFloat(max(0, itemCount - 1)) * tileSpacing
                 + stripPadding * 2
-            let reservedSides = useGlassDock
-                ? (arrowWidth * 2 + 148)
-                : (counterWidth * 2 + arrowWidth * 2 + 40)
+            let reservedSides = arrowWidth * 2 + 176
             let maxStripWidth = max(180, geo.size.width - reservedSides)
             let stripWidth = min(contentWidth, maxStripWidth)
             let isOverflowing = contentWidth > maxStripWidth
 
             // Room above the tiles for the magnified one to grow and lift into.
-            let topPad: CGFloat = useGlassDock ? 20 : 30
-            let bottomPad: CGFloat = useGlassDock ? 10 : 16
-            let stripHeight: CGFloat = tileSize + topPad + bottomPad + (isOverflowing ? 4 : 0)
-            let sideControlTopPad: CGFloat = useGlassDock ? 2 : 8
+            let topPad: CGFloat = 16
+            let bottomPad: CGFloat = 10
+            let stripHeight = tileSize + topPad + bottomPad + (isOverflowing ? 4 : 0)
+            let sideControlTopPad = topPad - bottomPad
 
-            let stripRow = HStack(spacing: useGlassDock ? 8 : 10) {
-                if !useGlassDock {
-                    Color.clear
-                        .frame(width: counterWidth, height: 1)
-                }
-
+            let stripRow = HStack(spacing: 6) {
                 ChevronNavButton(
                     systemImage: "chevron.left",
                     enabled: state.canSelectPrevious,
@@ -139,7 +132,16 @@ struct FilmstripBarView: View {
                 }
                 .padding(.top, sideControlTopPad)
 
-                if useGlassDock, let onCollapse {
+                ToolDivider()
+                Button(action: onAdd) {
+                    Image(systemName: "plus").font(.system(size: 16, weight: .medium))
+                }
+                .buttonStyle(ToolButtonStyle())
+                .accessibilityLabel("添加文件")
+                .help("追加图片、PDF 或文件夹")
+                .padding(.top, sideControlTopPad)
+
+                if let onCollapse {
                     FilmstripCollapsePill(
                         positionText: state.queuePositionText,
                         action: onCollapse
@@ -156,21 +158,14 @@ struct FilmstripBarView: View {
                 }
             }
 
-            if useGlassDock {
-                stripRow
-                    .padding(.horizontal, 12)
-                    .floatingGlassRoundedRect(cornerRadius: 20)
-                    .frame(width: geo.size.width, height: stripHeight, alignment: .center)
-            } else {
-                stripRow
-                    .frame(width: geo.size.width, height: 100, alignment: .center)
-            }
+            stripRow
+                .padding(.horizontal, 10)
+                .floatingGlassRoundedRect(cornerRadius: 22)
+                .frame(width: geo.size.width, height: stripHeight, alignment: .center)
         }
-        .frame(height: useGlassDock ? 88 : 100)
+        .frame(height: 84)
     }
 
-    /// A divider goes where one file ends and another begins, when a PDF is involved
-    /// (a PDF's pages sit together; plain images need no separators).
     private func startsNewFile(at index: Int) -> Bool {
         guard index > 0, state.queue.indices.contains(index) else { return false }
         let a = state.queue[index - 1].pdfPage
@@ -189,8 +184,8 @@ struct FilmstripBarView: View {
             // A stronger, wider Dock wave: the tile under the pointer grows about a third and
             // its neighbours follow on a smooth cosine falloff, moving aside to make room.
             influenceRadius: 126,
-            maxScale: useGlassDock ? 1.26 : 1.34,
-            maxLift: useGlassDock ? 5 : 10
+            maxScale: 1.22,
+            maxLift: 4
         )
     }
 
@@ -214,25 +209,13 @@ private struct ChevronNavButton: View {
     let helpText: String
     let action: () -> Void
 
-    @State private var isHovering = false
-
     var body: some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(enabled ? Color.primary.opacity(0.88) : Color.primary.opacity(0.30))
-                .frame(width: 28, height: 42)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(isHovering && enabled ? Color.primary.opacity(0.08) : Color.clear)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Image(systemName: systemImage).font(.system(size: 14, weight: .semibold))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ToolButtonStyle())
         .disabled(!enabled)
-        .onHover { hovering in
-            isHovering = hovering
-        }
+        .accessibilityLabel(helpText)
         .help(helpText)
     }
 }

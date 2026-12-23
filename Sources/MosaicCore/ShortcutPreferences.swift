@@ -79,6 +79,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
     case toolArrow
     case toggleCrop
     case autoDetect
+    case extractText,translateImage,pickColors
     case brushSmaller
     case brushLarger
 
@@ -113,6 +114,9 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         case .toolArrow: "箭头"
         case .toggleCrop: "裁剪图片"
         case .autoDetect: "自动识别隐私信息"
+        case .extractText: "识别文字与表格"
+        case .translateImage: "原位翻译"
+        case .pickColors: "取色与配色"
         case .brushSmaller: "减小笔刷"
         case .brushLarger: "增大笔刷"
         case .openImage: "打开文件或文件夹"
@@ -137,7 +141,7 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
 
     public var group: AppShortcutGroup {
         switch self {
-        case .toolMosaic, .toolRectangle, .toolEraser, .toolPen, .toolArrow, .toggleCrop, .autoDetect, .brushSmaller, .brushLarger:
+        case .toolMosaic, .toolRectangle, .toolEraser, .toolPen, .toolArrow, .toggleCrop, .autoDetect, .extractText, .translateImage, .pickColors, .brushSmaller, .brushLarger:
             .tools
         case .openImage, .removeCurrentImage, .closeToHome, .exportCurrent, .smartCompress, .batchExport:
             .file
@@ -155,7 +159,10 @@ public enum AppShortcutAction: String, CaseIterable, Identifiable, Codable, Send
         case .toolEraser: ShortcutCombo(key: "e")
         case .toolPen: ShortcutCombo(key: "p")
         case .toolArrow: ShortcutCombo(key: "l")
-        case .toggleCrop: ShortcutCombo(key: "c")
+        case .toggleCrop: ShortcutCombo(key: "c", modifiers: .shift)
+        case .extractText: ShortcutCombo(key:"o")
+        case .translateImage: ShortcutCombo(key:"t")
+        case .pickColors: ShortcutCombo(key:"c")
         case .autoDetect: ShortcutCombo(key: "a")
         case .brushSmaller: ShortcutCombo(key: "[")
         case .brushLarger: ShortcutCombo(key: "]")

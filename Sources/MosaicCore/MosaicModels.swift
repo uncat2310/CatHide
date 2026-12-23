@@ -37,18 +37,38 @@ public enum MosaicTool: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// A few everyday ink colours for the pen and arrow.
-public enum InkColor: String, CaseIterable, Identifiable, Sendable {
+public enum InkColor: RawRepresentable, CaseIterable, Identifiable, Hashable, Sendable {
     case red
     case yellow
     case green
     case blue
     case black
     case white
+    case sampled(Int)
+    public static let allCases:[Self] = [.red,.yellow,.green,.blue,.black,.white]
+    private static let names = ["red","yellow","green","blue","black","white"]
+    public init?(rawValue:String) {
+        if let i = Self.names.firstIndex(of:rawValue) { self = Self.allCases[i] }
+        else if let n = Int(rawValue), (0...0xffffff).contains(n) {self = .sampled(n)}
+        else {return nil}
+    }
+    public var rawValue:String {
+        switch self {
+        case .red: "red"
+        case .yellow: "yellow"
+        case .green: "green"
+        case .blue: "blue"
+        case .black: "black"
+        case .white: "white"
+        case .sampled(let n): String(n)
+        }
+    }
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
+        case .sampled(let n): String(format:"#%06X",n)
         case .red: "红"
         case .yellow: "黄"
         case .green: "绿"
@@ -61,6 +81,7 @@ public enum InkColor: String, CaseIterable, Identifiable, Sendable {
     /// sRGB components.
     public var rgb: (r: CGFloat, g: CGFloat, b: CGFloat) {
         switch self {
+        case .sampled(let n): (CGFloat(n >> 16)/255,CGFloat((n >> 8)&255)/255,CGFloat(n&255)/255)
         case .red: (1.0, 0.23, 0.19)
         case .yellow: (1.0, 0.8, 0.0)
         case .green: (0.2, 0.78, 0.35)
@@ -94,7 +115,7 @@ public enum InkWidth: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func pixels(forImageWidth width: Int, height: Int) -> CGFloat {
-        let maxDim = CGFloat(max(width, height))
+        let maxDim = CGFloat(min(max(width, height), max(1_024, 2 * min(width, height))))
         switch self {
         case .thin: return max(3, (maxDim / 400).rounded())
         case .medium: return max(4, (maxDim / 220).rounded())
@@ -164,7 +185,7 @@ public enum MosaicGranularity: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func blockSize(forPixelDimensions width: Int, height: Int) -> CGFloat {
-        let maxDim = CGFloat(max(width, height))
+        let maxDim = CGFloat(min(max(width, height), max(1_024, 2 * min(width, height))))
         switch self {
         case .fine:
             return max(6, (maxDim / 110).rounded())
@@ -176,7 +197,7 @@ public enum MosaicGranularity: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func blurRadius(forPixelDimensions width: Int, height: Int) -> CGFloat {
-        let maxDim = CGFloat(max(width, height))
+        let maxDim = CGFloat(min(max(width, height), max(1_024, 2 * min(width, height))))
         switch self {
         case .fine:
             return max(4, (maxDim / 150).rounded())
@@ -364,6 +385,7 @@ public struct MosaicQueueItem: Identifiable, Sendable {
     public var thumbnail: CGImage?
     /// Set when this item is one page of a PDF.
     public var pdfPage: PDFPageRef?
+    public var isScrollCapture: Bool
 
     public var hasEdits: Bool {
         !strokes.isEmpty || !cropRect.isFull || rotationQuarterTurns != 0
@@ -383,7 +405,8 @@ public struct MosaicQueueItem: Identifiable, Sendable {
         hasCustomFileName: Bool = false,
         inMemoryImage: CGImage? = nil,
         thumbnail: CGImage? = nil,
-        pdfPage: PDFPageRef? = nil
+        pdfPage: PDFPageRef? = nil,
+        isScrollCapture: Bool = false
     ) {
         self.id = id
         self.sourceURL = sourceURL
@@ -399,6 +422,7 @@ public struct MosaicQueueItem: Identifiable, Sendable {
         self.inMemoryImage = inMemoryImage
         self.thumbnail = thumbnail
         self.pdfPage = pdfPage
+        self.isScrollCapture = isScrollCapture
     }
 }
 

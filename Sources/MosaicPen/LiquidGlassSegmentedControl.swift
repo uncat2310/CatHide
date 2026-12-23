@@ -3,12 +3,16 @@ import SwiftUI
 struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent: View>: View {
     let options: [Option]
     @Binding var selection: Option
+    var previewWhileDragging = true
+    @Environment(\.tracksInactivePanel) private var inactivePanel
     @ViewBuilder let label: (Option) -> LabelContent
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDragging = false
     @State private var dragThumbX: CGFloat = 0
     @State private var hoverIndex: Int?
+    @GestureState private var pressedIndex: Int?
 
     private let trackPadding: CGFloat = 2
 
@@ -41,7 +45,7 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
 
                 // Resting thumb is a crisp elevated pill behind text so borders & labels stay razor-sharp;
                 // dragging lifts a crystal-clear Liquid Glass lens OVER the text for real optical refraction.
-                if !isDragging {
+                if !isDragging || reduceMotion {
                     restingThumb(width: segmentWidth, height: max(18, proxy.size.height - trackPadding * 2))
                         .offset(x: trackPadding + currentThumbX)
                         .zIndex(1)
@@ -59,8 +63,25 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
                                     : (isHovered ? Color.primary.opacity(0.92) : Color.primary.opacity(0.78))
                             )
                             .frame(width: segmentWidth, height: proxy.size.height)
+                            .background {
+                                Capsule().fill(Color.primary.opacity(
+                                    pressedIndex == index && !isDragging ? 0.22 : isHovered ? 0.13 : 0))
+                                    .padding(.vertical, trackPadding)
+                            }
                             .contentShape(Rectangle())
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : .isButton)
+                            .accessibilityAction { selection = option }
+                            .background {
+                                if inactivePanel {
+                                    PanelHover(inside: Binding(
+                                        get: { hoverIndex == index },
+                                        set: { inside in hoverIndex = inside ? index : (hoverIndex == index ? nil : hoverIndex) }
+                                    ))
+                                }
+                            }
                             .onHover { hovering in
+                                guard !inactivePanel else { return }
                                 hoverIndex = hovering ? index : (hoverIndex == index ? nil : hoverIndex)
                             }
                     }
@@ -68,7 +89,7 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
                 .padding(.horizontal, trackPadding)
                 .zIndex(2)
 
-                if isDragging {
+                if isDragging && !reduceMotion {
                     LiquidGlassDragLens(
                         width: segmentWidth,
                         height: max(18, proxy.size.height - trackPadding * 2),
@@ -85,6 +106,10 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
             .contentShape(Capsule())
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .updating($pressedIndex) { value, pressed, _ in
+                        let x = value.location.x - trackPadding
+                        pressed = min(count - 1, max(0, Int(x / segmentWidth)))
+                    }
                     .onChanged { value in
                         let proposed = value.location.x - trackPadding - segmentWidth / 2.0
                         let clamped = min(maxOffset, max(0, proposed))
@@ -97,7 +122,7 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
                             dragThumbX = clamped
                         }
 
-                        if isDragging {
+                        if isDragging && previewWhileDragging {
                             let previewIdx = min(
                                 count - 1,
                                 max(0, Int(((clamped + segmentWidth / 2.0) / segmentWidth).rounded(.down)))
@@ -128,7 +153,8 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
                     }
             )
         }
-        .frame(height: 28)
+        .frame(height: 32)
+        .transaction { if reduceMotion { $0.animation = nil } }
     }
 
     @ViewBuilder
@@ -160,7 +186,7 @@ struct LiquidGlassDragLens: View {
             Capsule()
                 .fill(Color.clear)
                 .frame(width: width, height: height)
-                .glassEffect(.clear.interactive(), in: Capsule())
+                .glassEffect(.clear, in: Capsule())
                 .overlay(
                     Capsule()
                         .strokeBorder(
@@ -194,36 +220,19 @@ extension View {
     @ViewBuilder
     private func floatingGlass<S: InsettableShape>(in shape: S) -> some View {
         if #available(macOS 26.0, *) {
-            self
-                .glassEffect(.regular, in: shape)
-                .overlay(
-                    shape
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.45),
-                                    Color.primary.opacity(0.10)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.65
-                        )
-                )
-                .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+            glassEffect(.regular, in: shape)
         } else {
-            self
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(
-                    shape
-                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
-                )
-                .shadow(color: .black.opacity(0.16), radius: 14, y: 5)
+            background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false))
         }
     }
 
     func floatingGlassCapsule() -> some View {
         floatingGlass(in: Capsule())
+    }
+
+    func floatingGlassCircle() -> some View {
+        floatingGlass(in: Circle())
     }
 
     func floatingGlassRoundedRect(cornerRadius: CGFloat = 18) -> some View {
@@ -236,26 +245,6 @@ extension View {
             self.toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         } else {
             self.toolbarBackground(.hidden, for: .windowToolbar)
-        }
-    }
-}
-
-struct FloatingGlassGroup<Content: View>: View {
-    let spacing: CGFloat
-    @ViewBuilder let content: () -> Content
-
-    init(spacing: CGFloat = 12, @ViewBuilder content: @escaping () -> Content) {
-        self.spacing = spacing
-        self.content = content
-    }
-
-    var body: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: spacing) {
-                content()
-            }
-        } else {
-            content()
         }
     }
 }

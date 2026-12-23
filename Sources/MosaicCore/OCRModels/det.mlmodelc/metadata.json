@@ -1,0 +1,76 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "shortDescription" : "Local OCR. Converted from det.onnx (sha256: 090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f)",
+    "outputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32)",
+        "shortDescription" : "",
+        "shape" : "[]",
+        "name" : "mask",
+        "type" : "MultiArray"
+      }
+    ],
+    "storagePrecision" : "Float16",
+    "modelParameters" : [
+
+    ],
+    "author" : "PaddlePaddle \/ RapidOCR, adapted for CatHide",
+    "specificationVersion" : 8,
+    "license" : "Apache-2.0",
+    "mlProgramOperationTypeHistogram" : {
+      "Ios17.sigmoidHard" : 13,
+      "Ios17.mul" : 13,
+      "Ios17.conv" : 83,
+      "Ios17.concat" : 2,
+      "Ios17.add" : 21,
+      "UpsampleNearestNeighbor" : 6,
+      "Ios17.convTranspose" : 2,
+      "Ios16.relu" : 20,
+      "Ios16.maxPool" : 1,
+      "Ios16.reduceMean" : 13,
+      "Ios16.gelu" : 13,
+      "Ios16.sigmoid" : 1,
+      "Ios17.cast" : 2
+    },
+    "computePrecision" : "Mixed (Float16, Float32, Int32)",
+    "stateSchema" : [
+
+    ],
+    "isUpdatable" : "0",
+    "availability" : {
+      "macOS" : "14.0",
+      "tvOS" : "17.0",
+      "visionOS" : "1.0",
+      "watchOS" : "10.0",
+      "iOS" : "17.0",
+      "macCatalyst" : "17.0"
+    },
+    "modelType" : {
+      "name" : "MLModelType_mlProgram"
+    },
+    "inputSchema" : [
+      {
+        "dataType" : "Float32",
+        "hasShapeFlexibility" : "1",
+        "isOptional" : "0",
+        "shapeFlexibility" : "1 × 3 × 32...2048 × 32...2048",
+        "shapeRange" : "[[1, 1], [3, 3], [32, 2048], [32, 2048]]",
+        "formattedType" : "MultiArray (Float32 1 × 3 × 640 × 640)",
+        "type" : "MultiArray",
+        "shape" : "[1, 3, 640, 640]",
+        "name" : "pixels",
+        "shortDescription" : ""
+      }
+    ],
+    "userDefinedMetadata" : {
+      "com.github.apple.coremltools.version" : "8.3.0",
+      "com.github.apple.coremltools.source" : "milinternal"
+    },
+    "generatedClassName" : "det",
+    "method" : "predict"
+  }
+]

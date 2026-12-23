@@ -9,6 +9,31 @@ final class RestoreOriginalTests: XCTestCase {
         return ctx.makeImage()!
     }
 
+    func testLongScreenshotFitsWidthOnlyWhenUseful() {
+        let viewport = CGSize(width: 848, height: 500)
+        XCTAssertEqual(CanvasNavigationMath.readingScale(image: CGSize(width: 1000, height: 3200), viewport: viewport), 0.8)
+        XCTAssertNil(CanvasNavigationMath.readingScale(image: CGSize(width: 600, height: 900), viewport: viewport))
+        XCTAssertNil(CanvasNavigationMath.readingScale(image: CGSize(width: 100, height: 340), viewport: viewport))
+    }
+
+    @MainActor
+    func testCaptureWhileCroppingKeepsEditsOnTheirOwnImage() {
+        let state = MosaicDocumentState()
+        state.loadImage(image(400, 200), fileName: "first.png")
+        state.commitStroke(MosaicStroke(tool: .rectangle, rect: CGRect(x: 10, y: 10, width: 50, height: 20)))
+        state.beginCrop()
+        state.rotateClockwiseInCrop()
+        state.openCapturedImage(image(160, 300), fileName: "second.png")
+        XCTAssertFalse(state.isCropping)
+        state.cancelCrop()
+        XCTAssertTrue(state.strokes.isEmpty)
+        XCTAssertEqual(state.originalImage?.width, 160)
+        state.selectPrevious()
+        XCTAssertEqual(state.originalImage?.width, 400)
+        XCTAssertEqual(state.strokes.count, 1)
+        XCTAssertEqual(state.rotationQuarterTurns, 0)
+    }
+
     @MainActor
     func testRestoreRemovesEverythingAndUndoBringsItBack() throws {
         let state = MosaicDocumentState()

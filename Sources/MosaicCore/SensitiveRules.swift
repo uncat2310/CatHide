@@ -3,7 +3,7 @@ import Foundation
 
 // 自动识别: the rules that decide which recognised text is sensitive. Ported from the Windows
 // version (src/lib/sensitive.ts) so both apps suggest the same things. Text and boxes come from
-// Apple Vision (SensitiveDetector.swift); everything runs on this Mac.
+// the bundled Core ML models and native barcode reader; everything runs on this Mac.
 
 public enum PrivacyKind: String, CaseIterable, Identifiable, Sendable, Codable {
     case phone, email, id, card, address, name, birth, plate, social, number, code

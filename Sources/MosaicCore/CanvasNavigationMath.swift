@@ -8,6 +8,31 @@ public enum ScrollWheelAction: Equatable, Sendable {
 }
 
 public enum CanvasNavigationMath {
+    /// A long screenshot should be readable immediately. Short portraits still fit as a whole.
+    public static func readingScale(image: CGSize, viewport: CGSize, isScrollCapture: Bool = false) -> CGFloat? {
+        guard image.width > 0, image.height > 0, viewport.width > 0, viewport.height > 0,
+              isScrollCapture || image.height > 2.5 * image.width
+        else { return nil }
+        let scale = min(max(80, viewport.width - 48) / image.width, 2)
+        let threshold = isScrollCapture ? viewport.height - 28 : viewport.height * 2
+        return image.height * scale > threshold ? scale : nil
+    }
+
+    /// Keep the same point in the centre during toolbar zoom. Near an edge,
+    /// keep that edge in view so a reader does not lose the first or last line.
+    public static func zoomOffset(_ pan: CGSize, oldScale: CGFloat, newScale: CGFloat,
+                                  image: CGSize, viewport: CGSize) -> CGSize {
+        let ratio = newScale / max(0.0001, oldScale)
+        let size = CGSize(width: image.width * newScale, height: image.height * newScale)
+        let limit = (image.height * oldScale - viewport.height) / 2
+        var offset = CGSize(width: pan.width * ratio, height: pan.height * ratio)
+        if limit > 0, abs(pan.height) >= limit {
+            let edge = max(0, (size.height - viewport.height) / 2 + 14)
+            offset.height = pan.height < 0 ? -edge : edge
+        }
+        return clampPanOffset(offset, imageSize: size, viewportSize: viewport)
+    }
+
     public static func clampPanOffset(
         _ offset: CGSize,
         imageSize: CGSize,
@@ -61,8 +86,13 @@ public enum CanvasNavigationMath {
         deltaY: CGFloat,
         hasPreciseDeltas: Bool,
         isTrackpadGesture: Bool,
-        isCommandPressed: Bool
+        isCommandPressed: Bool,
+        reading: Bool = false
     ) -> ScrollWheelAction {
+        if reading && !isCommandPressed {
+            let step: CGFloat = hasPreciseDeltas ? 1 : 36
+            return .pan(delta: CGSize(width: deltaX * step, height: -deltaY * step))
+        }
         if !isTrackpadGesture {
             guard deltaY != 0 else { return .ignore }
             if hasPreciseDeltas {

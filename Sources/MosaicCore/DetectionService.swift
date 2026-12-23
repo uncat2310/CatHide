@@ -1,12 +1,10 @@
 import CoreGraphics
 import Foundation
 
-/// Runs 自动识别 in a small helper process (CatHideOCR) instead of in the app.
-///
-/// Vision keeps its text model (~80 MB) in whatever process used it, and there is no way to
-/// unload it. In a helper, the model stays warm while you work, and ending the helper hands
-/// all of it back: `releaseLater` does that a few minutes after the window is closed. Without
-/// the helper (tests, `swift run`) everything runs in-process as before, with the same results.
+import Darwin
+
+/// All three local recognition modes share one disposable worker. Running
+/// them in order bounds memory and avoids loading the same models twice.
 public final class DetectionService: @unchecked Sendable {
     public static let shared = DetectionService()
     public static let helperName = "CatHideOCR"
@@ -31,21 +29,10 @@ public final class DetectionService: @unchecked Sendable {
     /// Whether the helper is running right now (for tests and diagnostics).
     public var isHelperRunning: Bool { queue.sync { process?.isRunning == true } }
 
-    /// Starts the helper (it loads the model at once) and cancels a pending release.
-    public func warmUp() {
-        queue.async {
-            self.cancelRelease()
-            if self.helperURL != nil {
-                _ = self.runningHelper()
-            } else {
-                SensitiveDetector.warmUp()
-            }
-        }
-    }
-
     /// Ends the helper after `seconds` unless something needs it again before then.
     public func releaseLater(after seconds: TimeInterval) {
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else { return }
             self.cancelRelease()
             let work = DispatchWorkItem { [weak self] in self?.stopHelper() }
             self.pendingRelease = work
@@ -54,32 +41,54 @@ public final class DetectionService: @unchecked Sendable {
     }
 
     public func detect(in image: CGImage) async throws -> [PrivacySuggestion] {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                do {
-                    continuation.resume(returning: try self.detectNow(image))
-                } catch {
-                    continuation.resume(throwing: error)
+        try await scan(image, job: .privacy).masks
+    }
+
+    public func read(_ image: CGImage, table: Bool) async throws -> RecognizedPage {
+        try await scan(image, job: table ? .reading : .translation)
+    }
+
+    private func scan(_ image: CGImage, job: OCRJob) async throws -> RecognizedPage {
+        let cancelled = Cancellation()
+        defer { releaseLater(after: 45) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                queue.async {
+                    self.cancelRelease()
+                    do {
+                        let page = try RecognizedPage.scan(image, job: job) { tile, operation in
+                            try cancelled.check()
+                            return try self.scanTile(tile, job: operation)
+                        }
+                        try cancelled.check()
+                        continuation.resume(returning: page)
+                    } catch { continuation.resume(throwing: error) }
                 }
             }
+        } onCancel: { cancelled.cancel() }
+    }
+
+    private final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        func cancel() { lock.withLock { cancelled = true } }
+        func check() throws {
+            if lock.withLock({ cancelled }) { throw CancellationError() }
         }
     }
 
-    // MARK: - On the queue
-
-    private func detectNow(_ image: CGImage) throws -> [PrivacySuggestion] {
-        cancelRelease()
-        guard helperURL != nil, runningHelper() != nil, let toHelper, let fromHelper else {
-            return try SensitiveDetector.detect(in: image)
+    private func scanTile(_ image: CGImage, job: OCRJob) throws -> RecognizedPage {
+        guard runningHelper() != nil, let toHelper, let fromHelper else {
+            return try RecognizedPage.local(image, job: job)
         }
         do {
-            try toHelper.write(contentsOf: OCRWire.request(for: image))
-            guard let found = OCRWire.readResponse(from: fromHelper) else { throw CocoaError(.fileReadCorruptFile) }
-            return found
+            let request = try OCRWire.request(for: image, job: job)
+            try toHelper.write(contentsOf: request)
+            guard let reply = OCRWire.readResponse(from: fromHelper) else { throw CocoaError(.fileReadCorruptFile) }
+            return reply
         } catch {
-            // The helper died or answered nonsense: drop it and do this one here.
             stopHelper()
-            return try SensitiveDetector.detect(in: image)
+            throw error
         }
     }
 
@@ -107,6 +116,7 @@ public final class DetectionService: @unchecked Sendable {
 
     private func stopHelper() {
         pendingRelease = nil
+        RecognizedPage.release()
         // Closing its input makes the helper exit by itself; terminate is the backstop.
         try? toHelper?.close()
         if let process, process.isRunning { process.terminate() }
@@ -121,72 +131,82 @@ public final class DetectionService: @unchecked Sendable {
     }
 }
 
-/// The pipe format between the app and CatHideOCR.
-/// Request: width, height (UInt32 little endian) + RGBA8 pixels.
-/// Response: length (UInt32) + JSON array of PrivacySuggestion.
+/// Fixed-size, versioned header followed by one bounded RGBA8 tile.
+/// The pipe is private to the app and worker. No images are written to disk.
 public enum OCRWire {
-    public static func request(for image: CGImage) -> Data {
+    private static let magic: UInt32 = 0x43415432
+    private static let header = 16
+    private static let limit = 2400
+
+    public static func request(for image: CGImage, job: OCRJob = .privacy) throws -> Data {
         let w = image.width, h = image.height
-        var pixels = Data(count: w * h * 4)
-        pixels.withUnsafeMutableBytes { raw in
-            if let ctx = CGContext(
-                data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) {
-                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard (1...limit).contains(w), (1...limit).contains(h) else { throw CocoaError(.fileReadTooLarge) }
+        var data = Data(count: header + w * h * 4)
+        try data.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
+            for (i, word) in [magic, job.rawValue, UInt32(w), UInt32(h)].enumerated() {
+                raw.storeBytes(of: word.littleEndian, toByteOffset: 4 * i, as: UInt32.self)
             }
+            guard let base = raw.baseAddress,
+                  let ctx = CGContext(data: base + header, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw CocoaError(.fileReadUnknown) }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         }
-        var data = Data()
-        data.append(uint32(w))
-        data.append(uint32(h))
-        data.append(pixels)
         return data
     }
 
-    /// nil when the app has gone away (end of input).
-    public static func readRequest(from handle: FileHandle) -> CGImage? {
-        guard let header = readExactly(8, from: handle) else { return nil }
-        let w = Int(value(header, 0)), h = Int(value(header, 4))
-        guard w > 0, h > 0, w * h <= 400_000_000 / 4,
+    public static func readRequest(from handle: FileHandle) -> (image: CGImage, job: OCRJob)? {
+        guard let data = readExactly(header, from: handle), value(data, 0) == magic,
+              let job = OCRJob(rawValue: value(data, 4)) else { return nil }
+        let w = Int(value(data, 8)), h = Int(value(data, 12))
+        guard (1...limit).contains(w), (1...limit).contains(h),
               let pixels = readExactly(w * h * 4, from: handle),
-              let provider = CGDataProvider(data: pixels as CFData) else { return nil }
-        return CGImage(
-            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
-        )
+              let provider = CGDataProvider(data: pixels as CFData),
+              let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        return (image, job)
     }
 
-    public static func response(_ found: [PrivacySuggestion]) throws -> Data {
-        let json = try JSONEncoder().encode(found)
-        var data = uint32(json.count)
+    public static func answer(_ request: (image: CGImage, job: OCRJob)) throws -> Data {
+        try response(RecognizedPage.local(request.image, job: request.job))
+    }
+
+    public static func response(_ page: RecognizedPage) throws -> Data {
+        let json = try JSONEncoder().encode(page)
+        guard json.count <= 16 << 20 else { throw CocoaError(.fileReadTooLarge) }
+        var data = withUnsafeBytes(of: UInt32(json.count).littleEndian) { Data($0) }
         data.append(json)
         return data
     }
 
-    public static func readResponse(from handle: FileHandle) -> [PrivacySuggestion]? {
-        guard let header = readExactly(4, from: handle),
-              let json = readExactly(Int(value(header, 0)), from: handle) else { return nil }
-        return try? JSONDecoder().decode([PrivacySuggestion].self, from: json)
-    }
-
-    private static func uint32(_ n: Int) -> Data {
-        withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) }
+    public static func readResponse(from handle: FileHandle) -> RecognizedPage? {
+        guard let header = readExactly(4, from: handle) else { return nil }
+        let count = Int(value(header, 0))
+        guard count > 0, count <= 16 << 20, let json = readExactly(count, from: handle) else { return nil }
+        return try? JSONDecoder().decode(RecognizedPage.self, from: json)
     }
 
     private static func value(_ data: Data, _ offset: Int) -> UInt32 {
-        data.subdata(in: offset..<offset + 4).withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(as: UInt32.self)) }
+        data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
     }
 
     private static func readExactly(_ count: Int, from handle: FileHandle) -> Data? {
-        guard count > 0 else { return Data() }
-        var data = Data()
-        while data.count < count {
-            guard let chunk = try? handle.read(upToCount: count - data.count), !chunk.isEmpty else { return nil }
-            data.append(chunk)
+        var data = Data(count: count)
+        let readAll = data.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            var offset = 0
+            while offset < count {
+                let n = Darwin.read(handle.fileDescriptor, base + offset, count - offset)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return false }
+                offset += n
+            }
+            return true
         }
-        return data
+        return readAll ? data : nil
     }
 }
