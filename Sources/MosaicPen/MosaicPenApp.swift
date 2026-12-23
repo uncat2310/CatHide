@@ -3,6 +3,8 @@ import MosaicCore
 import SwiftUI
 
 extension Notification.Name {
+    static let catHideSideTool = Notification.Name("CatHide.sideTool")
+    static let catHideToggleTranslation = Notification.Name("CatHide.toggleTranslation")
     static let catHideOpenImage = Notification.Name("CatHide.openImage")
     static let catHideExportImage = Notification.Name("CatHide.exportImage")
     static let catHideBatchExport = Notification.Name("CatHide.batchExport")
@@ -10,7 +12,6 @@ extension Notification.Name {
     static let catHideZoomIn = Notification.Name("CatHide.zoomIn")
     static let catHideZoomOut = Notification.Name("CatHide.zoomOut")
     static let catHideShowGuide = Notification.Name("CatHide.showGuide")
-    static let catHideCheckUpdates = Notification.Name("CatHide.checkUpdates")
     static let catHideSmartCompress = Notification.Name("CatHide.smartCompress")
 }
 
@@ -19,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var documentState: MosaicDocumentState?
     static var pendingURLs: [URL] = []
     /// Screenshots sent to the editor before its window existed.
-    static var pendingCaptures: [(CGImage, String, [MosaicStroke])] = []
+    static var pendingCaptures: [(CGImage, String, [MosaicStroke], Bool)] = []
     /// Set by the main window's view; reopens the window after it was closed.
     static var openMainWindowAction: (() -> Void)?
 
@@ -27,10 +28,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let launchedAtLogin = Self.wasLaunchedAsLoginItem()
+            || (ResidentMode.isEnabled && CommandLine.arguments.contains("--after-update"))
         NSApp.setActivationPolicy(launchedAtLogin ? .accessory : .regular)
         applyStoredAppearance()
         ScreenshotController.shared.installShortcut()
         ScreenCapture.warmUp()
+        VersionReminder.shared.start()
         windowCloseObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: nil, queue: .main
         ) { note in
@@ -94,15 +97,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if Recorder.shared.active { Recorder.shared.stop(); return .terminateCancel }
         guard let state = Self.documentState, state.hasUnsavedChanges else {
             return .terminateNow
         }
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "还有 \(state.unsavedCount) 张已编辑图片尚未导出"
-        alert.informativeText = "退出后未导出的打码或裁剪修改将会丢失。"
+        alert.messageText = "有 \(state.unsavedCount) 项修改未导出"
+        alert.informativeText = "退出将丢失未导出的修改。"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "仍然退出")
+        alert.addButton(withTitle: "丢弃修改并退出")
         alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }
@@ -118,9 +122,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func showMainWindow() {
-        if documentState?.hasImage == true {
-            DetectionService.shared.warmUp()
-        }
         NSApp.setActivationPolicy(.regular)
         if let window = NSApp.windows.first(where: { isMainWindow($0) }), window.isVisible || window.isMiniaturized {
             window.deminiaturize(nil)
@@ -135,7 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static var openSettingsAction: (() -> Void)?
     static var openWelcomeAction: (() -> Void)?
 
-    /// 欢迎与权限设置 window.
+    /// 欢迎与权限 window.
     static func showWelcome() {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -168,12 +169,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
     }
 
-    static func openInEditor(_ image: CGImage, fileName: String, strokes: [MosaicStroke] = []) {
+    static func openInEditor(_ image: CGImage, fileName: String, strokes: [MosaicStroke] = [],
+                             isScrollCapture: Bool = false) {
         showMainWindow()
         if let state = documentState {
-            state.openCapturedImage(image, fileName: fileName, strokes: strokes)
+            state.openCapturedImage(image, fileName: fileName, strokes: strokes, isScrollCapture: isScrollCapture)
         } else {
-            pendingCaptures.append((image, fileName, strokes))
+            pendingCaptures.append((image, fileName, strokes, isScrollCapture))
         }
     }
 
@@ -182,9 +184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// window gone the app leaves the Dock and waits in the menu bar.
     private static func windowWillClose(_ closing: NSWindow) {
         if isMainWindow(closing) {
-            // The 自动识别 helper holds ~80 MB of Vision model; give it back if the window
-            // stays closed for a while. Reopening with pictures warms it up again.
-            DetectionService.shared.releaseLater(after: 180)
+            // Closing the editor shortens the shared OCR worker’s idle interval.
+            DetectionService.shared.releaseLater(after: 15)
         }
         guard ResidentMode.isEnabled, closing.styleMask.contains(.titled) else { return }
         DispatchQueue.main.async {
@@ -213,8 +214,8 @@ struct CatHideApp: App {
     @AppStorage(ResidentMode.key) private var residentInMenuBar = true
 
     private func isActionDisabled(_ action: AppShortcutAction, baseDisabled: Bool = false) -> Bool {
-        if baseDisabled { return true }
-        return shortcutStore.combo(for: action).isSingleKeyWithoutModifier && state.isEditingTextInput
+        if baseDisabled || NSApp.keyWindow is ToolWindow || NSApp.keyWindow is ResultPanel { return true }
+        return shortcutStore.combo(for: action).isSingleKeyWithoutModifier && (state.isEditingTextInput || NSApp.keyWindow?.firstResponder is NSTextView)
     }
 
     static func applyAppearance(_ mode: AppAppearance) {
@@ -240,8 +241,8 @@ struct CatHideApp: App {
                         AppDelegate.pendingURLs.removeAll()
                         state.loadImages(from: urls)
                     }
-                    for (image, name, strokes) in AppDelegate.pendingCaptures {
-                        state.openCapturedImage(image, fileName: name, strokes: strokes)
+                    for (image, name, strokes, isScrollCapture) in AppDelegate.pendingCaptures {
+                        state.openCapturedImage(image, fileName: name, strokes: strokes, isScrollCapture: isScrollCapture)
                     }
                     AppDelegate.pendingCaptures.removeAll()
                 }
@@ -250,27 +251,30 @@ struct CatHideApp: App {
                 }
         }
         .defaultSize(width: 980, height: 680)
-        .windowToolbarStyle(.unified)
+        .windowToolbarStyle(.unified(showsTitle: {
+            if #available(macOS 26.0, *) { return false }
+            return true
+        }()))
         .commands {
             CommandGroup(after: .appInfo) {
                 Divider()
 
-                Button("使用说明与快捷键…") {
+                Button("使用指南…") {
                     NotificationCenter.default.post(name: .catHideShowGuide, object: nil)
                 }
                 .keyboardShortcut("/", modifiers: .command)
 
-                Button("欢迎与权限设置…") {
+                Button("欢迎与权限…") {
                     AppDelegate.showWelcome()
                 }
 
                 Button("检查更新…") {
-                    NotificationCenter.default.post(name: .catHideCheckUpdates, object: nil)
+                    VersionReminder.shared.checkNow()
                 }
             }
 
             CommandGroup(replacing: .help) {
-                Button("猫猫藏藏 使用说明与快捷键…") {
+                Button("猫猫藏藏 使用指南…") {
                     NotificationCenter.default.post(name: .catHideShowGuide, object: nil)
                 }
             }
@@ -282,19 +286,19 @@ struct CatHideApp: App {
 
                 Divider()
 
-                Button("打开文件或文件夹…") {
+                Button("打开…") {
                     NotificationCenter.default.post(name: .catHideOpenImage, object: nil)
                 }
                 .applyShortcut(shortcutStore.combo(for: .openImage))
                 .disabled(isActionDisabled(.openImage))
 
-                Button("从列表移除当前项") {
+                Button("移除当前项") {
                     state.removeItem(at: state.currentIndex)
                 }
                 .applyShortcut(shortcutStore.combo(for: .removeCurrentImage))
                 .disabled(isActionDisabled(.removeCurrentImage, baseDisabled: !state.hasImage || state.isCropping))
 
-                Button("关闭图片并返回主界面") {
+                Button("关闭全部并返回首页") {
                     NotificationCenter.default.post(name: .catHideRequestCloseToHome, object: nil)
                 }
                 .applyShortcut(shortcutStore.combo(for: .closeToHome))
@@ -302,23 +306,23 @@ struct CatHideApp: App {
             }
 
             CommandGroup(replacing: .saveItem) {
-                Button("导出当前文件…") {
+                Button("导出…") {
                     NotificationCenter.default.post(name: .catHideExportImage, object: nil)
                 }
                 .applyShortcut(shortcutStore.combo(for: .exportCurrent))
-                .disabled(isActionDisabled(.exportCurrent, baseDisabled: !state.hasImage || state.isCropping))
+                .disabled(isActionDisabled(.exportCurrent, baseDisabled: !state.canShareCurrentPage))
 
                 Button("智能压缩…") {
                     NotificationCenter.default.post(name: .catHideSmartCompress, object: nil)
                 }
                 .applyShortcut(shortcutStore.combo(for: .smartCompress))
-                .disabled(isActionDisabled(.smartCompress, baseDisabled: !state.hasImage || state.isCropping))
+                .disabled(isActionDisabled(.smartCompress, baseDisabled: !state.canShareCurrentPage))
 
-                Button("批量导出已打码文件…") {
+                Button("批量导出…") {
                     NotificationCenter.default.post(name: .catHideBatchExport, object: nil)
                 }
                 .applyShortcut(shortcutStore.combo(for: .batchExport))
-                .disabled(isActionDisabled(.batchExport, baseDisabled: !state.isMultiImageMode || state.modifiedCount == 0 || state.isCropping))
+                .disabled(isActionDisabled(.batchExport, baseDisabled: !state.isMultiImageMode || state.modifiedCount == 0 || !state.canShareCurrentPage))
             }
 
             CommandGroup(replacing: .undoRedo) {
@@ -340,7 +344,7 @@ struct CatHideApp: App {
                     state.copyToPasteboard()
                 }
                 .applyShortcut(shortcutStore.combo(for: .copyResult))
-                .disabled(isActionDisabled(.copyResult, baseDisabled: !state.hasImage))
+                .disabled(isActionDisabled(.copyResult, baseDisabled: !state.canShareCurrentPage))
 
                 Button("粘贴图片") {
                     state.pasteFromPasteboard()
@@ -350,7 +354,7 @@ struct CatHideApp: App {
 
                 Divider()
 
-                Button("复原到原图") {
+                Button("恢复原图") {
                     state.restoreOriginal()
                 }
                 .applyShortcut(shortcutStore.combo(for: .clearAll))
@@ -400,7 +404,7 @@ struct CatHideApp: App {
                 .applyShortcut(shortcutStore.combo(for: .toggleCrop))
                 .disabled(isActionDisabled(.toggleCrop, baseDisabled: !state.canCrop && !state.isCropping))
 
-                Button(state.suggestions == nil ? "自动识别隐私信息" : "取消自动识别") {
+                Button(state.suggestions == nil ? "识别隐私信息" : "取消自动识别") {
                     if state.suggestions != nil {
                         state.cancelSuggestions()
                     } else {
@@ -412,6 +416,25 @@ struct CatHideApp: App {
 
                 Divider()
 
+                ForEach([AppShortcutAction.extractText,.translateImage,.pickColors],id:\.self) { action in
+                    Button(action.title) {
+                        if action == .translateImage {
+                            NotificationCenter.default.post(name: .catHideToggleTranslation, object: state)
+                        } else {
+                            let feature: Feature = action == .extractText ? .ocr : .palette
+                            NotificationCenter.default.post(name: .catHideSideTool, object: state, userInfo: ["tool": feature])
+                        }
+                    }
+                    .applyShortcut(shortcutStore.combo(for:action))
+                    .disabled(isActionDisabled(action,baseDisabled:!state.hasImage || state.isCropping || state.suggestions != nil))
+                }
+
+                Button(Feature.pin.title) {
+                    if let image = state.renderFinalImage() { Feature.pin.open(image) }
+                }
+                .disabled(!state.canShareCurrentPage || NSApp.keyWindow is ToolWindow || NSApp.keyWindow is ResultPanel)
+
+                Divider()
                 Button("增大笔刷") {
                     state.adjustBrushSize(by: 8)
                 }
@@ -480,7 +503,7 @@ struct CatHideApp: App {
 
                 Divider()
 
-                Picker("外观主题", selection: $appearanceRawValue) {
+                Picker("外观", selection: $appearanceRawValue) {
                     ForEach(AppAppearance.allCases) { mode in
                         Text(mode.title).tag(mode.rawValue)
                     }
@@ -495,6 +518,7 @@ struct CatHideApp: App {
         Window("欢迎使用猫猫藏藏", id: WelcomeView.windowID) {
             WelcomeView()
         }
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 

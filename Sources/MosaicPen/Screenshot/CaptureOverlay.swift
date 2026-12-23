@@ -1,9 +1,13 @@
 import AppKit
+import MosaicCore
 import QuartzCore
+import SwiftUI
 
 /// What the user chose for the selected area.
 enum CaptureAction {
     case copy
+    case feature(Feature, CaptureRegion)
+    case spanning
     case save
     case edit
 }
@@ -14,15 +18,58 @@ enum CaptureAction {
 final class CaptureSession {
     /// `marks` are filled only for .edit: then `image` is the clean capture and the marks
     /// travel separately so the editor can still change them.
-    typealias Finish = (_ image: CGImage?, _ marks: [CapturePixelMark], _ scale: CGFloat, _ action: CaptureAction?) -> Void
+    typealias Finish = (_ image: CGImage?, _ marks: [CapturePixelMark], _ scale: CGFloat, _ action: CaptureAction?)
+        -> Void
 
     private var panels: [CapturePanel] = []
     private var views: [CaptureOverlayView] = []
     private let finish: Finish
     private var done = false
+    private let screens: [FrozenScreen]
+    private var spanningRect: CGRect?
+
+    func previewSpan(from view: CaptureOverlayView, rect: CGRect) {
+        let frames = screens.filter {
+            $0.screen.frame.intersection(rect).width > 1 && $0.screen.frame.intersection(rect).height > 1
+        }
+        guard frames.count > 1 else {
+            if spanningRect != nil { didBeginSelection(on: view) }
+            spanningRect = nil
+            return
+        }
+        spanningRect = rect
+        for (frozen, other) in zip(screens, views) where other !== view {
+            let frame = frozen.screen.frame
+            let piece = frame.intersection(rect)
+            other.preview(piece.isNull ? nil : piece.offsetBy(dx: -frame.minX, dy: -frame.minY))
+        }
+    }
+
+    func finishSpan() -> Bool {
+        guard let rect = spanningRect else { return false }
+        spanningRect = nil
+        let parts = screens.filter { $0.screen.frame.intersects(rect) }
+        let scale = parts.map(\.scale).max() ?? 1
+        guard
+            let output = Raster.make(
+                Int((rect.width * scale).rounded()), Int((rect.height * scale).rounded()),
+                draw: { ctx in
+                    ctx.scaleBy(x: scale, y: scale)
+                    for part in parts {
+                        ctx.draw(part.image, in: part.screen.frame.offsetBy(dx: -rect.minX, dy: -rect.minY))
+                    }
+                })
+        else {
+            cancel()
+            return true
+        }
+        complete(image: output, scale: scale, action: .spanning)
+        return true
+    }
 
     init(screens: [FrozenScreen], finish: @escaping Finish) {
         self.finish = finish
+        self.screens = screens
         for frozen in screens {
             let panel = CapturePanel(screen: frozen.screen)
             let view = CaptureOverlayView(frozen: frozen, session: self)
@@ -68,6 +115,10 @@ final class CaptureSession {
         window.makeFirstResponder(view)
     }
 
+    func allowSystemSheet(_ active: Bool) {
+        for panel in panels { panel.level = active ? .normal : .screenSaver }
+    }
+
     /// Pressing the shortcut again while selecting cancels.
     func cancel() {
         complete(image: nil, marks: [], scale: 1, action: nil)
@@ -93,7 +144,9 @@ final class CaptureSession {
 
 final class CapturePanel: NSPanel {
     init(screen: NSScreen) {
-        super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init(
+            contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+            defer: false)
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = false
         // No zoom-in animation: the frozen screen must sit exactly on the real one.
@@ -150,7 +203,8 @@ enum CaptureInk {
     static let eraserRadius: CGFloat = 8
 
     static func distance(_ p: NSPoint, toSegment a: NSPoint, _ b: NSPoint) -> CGFloat {
-        let dx = b.x - a.x, dy = b.y - a.y
+        let dx = b.x - a.x
+        let dy = b.y - a.y
         let len2 = dx * dx + dy * dy
         guard len2 > 0 else { return hypot(p.x - a.x, p.y - a.y) }
         let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
@@ -177,7 +231,7 @@ enum CaptureInk {
         guard let first = points.first else { return path }
         path.move(to: first)
         if points.count == 1 {
-            path.addLine(to: first) // a click leaves a dot
+            path.addLine(to: first)  // a click leaves a dot
         } else {
             for p in points.dropFirst() { path.addLine(to: p) }
         }
@@ -185,10 +239,14 @@ enum CaptureInk {
     }
 
     /// Shaft (to stroke) and head (to fill) of an arrow.
-    static func arrowParts(from a: NSPoint, to b: NSPoint, width: CGFloat = arrowWidth) -> (shaft: CGPath, head: CGPath) {
-        let dx = b.x - a.x, dy = b.y - a.y
+    static func arrowParts(from a: NSPoint, to b: NSPoint, width: CGFloat = arrowWidth) -> (
+        shaft: CGPath, head: CGPath
+    ) {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
         let length = max(0.001, hypot(dx, dy))
-        let ux = dx / length, uy = dy / length
+        let ux = dx / length
+        let uy = dy / length
         let headLength = min(length, max(12, width * 5))
         let headHalf = headLength * 0.5
         let base = NSPoint(x: b.x - ux * headLength * 0.85, y: b.y - uy * headLength * 0.85)
@@ -211,11 +269,13 @@ enum CaptureInk {
         let block = max(2, block)
         let w = max(1, Int((CGFloat(image.width) / block).rounded(.up)))
         let h = max(1, Int((CGFloat(image.height) / block).rounded(.up)))
-        guard let ctx = CGContext(
-            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else { return nil }
+        guard
+            let ctx = CGContext(
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )
+        else { return nil }
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         // Drawn back over the full screen with interpolation off, each pixel becomes a block.
@@ -248,7 +308,30 @@ final class CaptureOverlayView: NSView {
     private weak var session: CaptureSession?
 
     private var hoverRect: NSRect?
-    private var selection: NSRect?
+    private var clickedWindow: CGWindowID?
+    private var selection: NSRect? {
+        didSet {
+            if selection != oldValue {
+                clickedWindow = nil
+                if inline != nil { endTranslation() }
+            }
+        }
+    }
+    private var palette: NSHostingView<PaletteView>?
+    private var privacyTask: Task<Void, Never>?
+    private var privacyAfter: Int?
+    private var privacyStatus: String?
+    private var privacyLocked: Bool { privacyAfter != nil && privacyLayer.path == nil }
+    private let privacyLayer = CAShapeLayer()
+
+    private let translatedLayer = CALayer()
+    private var inline: InlineTranslation?
+    private var translationBar: NSHostingView<InlineTranslationBar>?
+    private var translationList: NSHostingView<InlinePairList>?
+    private var appleHost: NSView?
+    private var priorMarks: [CaptureMark] = []
+    private var priorHistory: [[CaptureMark]] = []
+
     private var drag: Drag = .none
 
     private var tool: CaptureTool?
@@ -268,7 +351,8 @@ final class CaptureOverlayView: NSView {
     private var mosaicImageStorage: CGImage?
     private var mosaicImage: CGImage? {
         if mosaicImageStorage == nil {
-            mosaicImageStorage = CaptureInk.pixellate(frozen.image, block: CaptureInk.mosaicBlock * frozen.scale)
+            let base = inline?.result ?? inline?.source ?? frozen.image
+            mosaicImageStorage = CaptureInk.pixellate(base, block: CaptureInk.mosaicBlock * frozen.scale)
         }
         return mosaicImageStorage
     }
@@ -287,8 +371,11 @@ final class CaptureOverlayView: NSView {
     private let dimLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
     private let handleLayer = CAShapeLayer()
+    private let loupe = CaptureLoupe()
     private let sizeLabel = CaptureSizeLabel()
-    private lazy var toolbar = CaptureToolbar { [weak self] item in self?.toolbarTapped(item) }
+    private lazy var toolbar = CaptureToolbar(availableWidth: frozen.screen.frame.width) { [weak self] item in
+        self?.toolbarTapped(item)
+    }
 
     init(frozen: FrozenScreen, session: CaptureSession) {
         self.frozen = frozen
@@ -325,7 +412,8 @@ final class CaptureOverlayView: NSView {
 
         marksClip.fillColor = NSColor.black.cgColor
         marksLayer.mask = marksClip
-        for sub in [mosaicLayer, inkLayer, headLayer, previewInk, previewHead] {
+        privacyLayer.fillColor = CGColor(gray: 0, alpha: 1)
+        for sub in [mosaicLayer, inkLayer, headLayer, previewInk, previewHead, privacyLayer] {
             marksLayer.addSublayer(sub)
         }
 
@@ -338,11 +426,13 @@ final class CaptureOverlayView: NSView {
         handleLayer.strokeColor = NSColor.controlAccentColor.cgColor
         handleLayer.lineWidth = 1.2
         canvas.wantsLayer = true
-        for sub in [imageLayer, marksLayer, dimLayer, borderLayer, handleLayer] {
+        for sub in [imageLayer, translatedLayer, marksLayer, dimLayer, borderLayer, handleLayer] {
             canvas.layer?.addSublayer(sub)
         }
         addSubview(canvas)
         addSubview(sizeLabel)
+        addSubview(loupe)
+        loupe.isHidden = true
         addSubview(toolbar)
         sizeLabel.isHidden = true
         toolbar.isHidden = true
@@ -358,7 +448,10 @@ final class CaptureOverlayView: NSView {
         super.setFrameSize(newSize)
         canvas.frame = bounds
         withoutAnimation {
-            for l in [imageLayer, marksLayer, mosaicLayer, mosaicMask, inkLayer, headLayer, previewInk, previewHead, marksClip] {
+            for l in [
+                imageLayer, marksLayer, mosaicLayer, mosaicMask, inkLayer, headLayer, previewInk, previewHead,
+                privacyLayer, marksClip,
+            ] {
                 l.frame = bounds
             }
         }
@@ -368,19 +461,24 @@ final class CaptureOverlayView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
-            owner: self
-        ))
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero,
+                options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
+                owner: self
+            ))
     }
 
     /// Drops the frozen screen from the layers right away instead of waiting for the view to go.
     func releaseImages() {
+        privacyTask?.cancel()
+        closePalette()
+        endTranslation()
         // Tracking areas keep their owner alive; without this the view (and the whole frozen
         // screen it holds) would never be freed.
         trackingAreas.forEach(removeTrackingArea)
-        toolbar.removeTrackingAreas()
+        toolbar.track(nil)
+        toolbar.removeFromSuperview()
         withoutAnimation {
             imageLayer.contents = nil
             mosaicLayer.contents = nil
@@ -398,6 +496,12 @@ final class CaptureOverlayView: NSView {
         refresh()
     }
 
+    func preview(_ rect: CGRect?) {
+        hoverRect = rect
+        loupe.isHidden = true
+        refresh()
+    }
+
     func clearSelection() {
         selection = nil
         hoverRect = nil
@@ -412,6 +516,14 @@ final class CaptureOverlayView: NSView {
     }
 
     private func resetMarks() {
+        closePalette()
+        privacyTask?.cancel()
+        privacyTask = nil
+        privacyAfter = nil
+        privacyStatus = nil
+        withoutAnimation { privacyLayer.path = nil }
+        // End the preview first. Its saved annotations belong to the old selection.
+        endTranslation()
         history.removeAll()
         marks.removeAll()
         liveMark = nil
@@ -425,7 +537,7 @@ final class CaptureOverlayView: NSView {
 
     /// The topmost window under the point, or the whole screen.
     private func snapRect(at point: NSPoint) -> NSRect {
-        frozen.windows.first { $0.contains(point) } ?? bounds
+        frozen.windows.first { $0.0.contains(point) }?.0 ?? bounds
     }
 
     private func handleRects(for rect: NSRect) -> [(Handle, NSRect)] {
@@ -460,8 +572,10 @@ final class CaptureOverlayView: NSView {
     /// Selections snap to whole pixels so the copied size matches the label.
     private func pixelAligned(_ r: NSRect) -> NSRect {
         let s = frozen.scale
-        let x0 = (r.minX * s).rounded() / s, y0 = (r.minY * s).rounded() / s
-        let x1 = (r.maxX * s).rounded() / s, y1 = (r.maxY * s).rounded() / s
+        let x0 = (r.minX * s).rounded() / s
+        let y0 = (r.minY * s).rounded() / s
+        let x1 = (r.maxX * s).rounded() / s
+        let y1 = (r.maxY * s).rounded() / s
         return NSRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 
@@ -506,6 +620,13 @@ final class CaptureOverlayView: NSView {
             }
         }
         withoutAnimation {
+            if inline != nil, let selection {
+                mosaicLayer.frame = selection
+                mosaicMask.frame = bounds.offsetBy(dx: -selection.minX, dy: -selection.minY)
+            } else {
+                mosaicLayer.frame = bounds
+                mosaicMask.frame = bounds
+            }
             if !mosaicPath.isEmpty, mosaicLayer.contents == nil {
                 mosaicLayer.contents = mosaicImage
             }
@@ -516,11 +637,14 @@ final class CaptureOverlayView: NSView {
             previewHead.path = previewHeads
             marksClip.path = selection.map { CGPath(rect: $0, transform: nil) }
         }
-        toolbar.canUndo = !history.isEmpty || pendingArrow != nil || arrowStart != nil
+        toolbar.canUndo = privacyAfter != nil || inline != nil || !history.isEmpty || pendingArrow != nil || arrowStart != nil
     }
 
     private func refresh() {
         let shown = selection ?? hoverRect
+        if toolbar.rootView.protected != (privacyAfter != nil) { toolbar.rootView.protected = privacyAfter != nil }
+        if toolbar.rootView.locked != privacyLocked { toolbar.rootView.locked = privacyLocked }
+        if selection != nil || hoverRect == nil { loupe.isHidden = true }
         withoutAnimation {
             let dim = CGMutablePath()
             dim.addRect(bounds)
@@ -530,7 +654,7 @@ final class CaptureOverlayView: NSView {
             borderLayer.frame = bounds
             borderLayer.path = shown.map { CGPath(rect: $0.insetBy(dx: -0.75, dy: -0.75), transform: nil) }
             handleLayer.frame = bounds
-            if let selection, !isDraggingNewSelection, !isMarking {
+            if let selection, !isDraggingNewSelection, !isMarking, privacyAfter == nil {
                 let path = CGMutablePath()
                 for (_, r) in handleRects(for: selection) {
                     path.addEllipse(in: r)
@@ -544,7 +668,7 @@ final class CaptureOverlayView: NSView {
 
         if let shown {
             let px = pixelSize(of: shown)
-            sizeLabel.text = "\(px.width) × \(px.height)"
+            sizeLabel.text = privacyStatus ?? "\(px.width) × \(px.height)"
             sizeLabel.sizeToFit()
             var origin = NSPoint(x: shown.minX, y: shown.maxY + 6)
             if origin.y + sizeLabel.frame.height > bounds.maxY {
@@ -572,12 +696,17 @@ final class CaptureOverlayView: NSView {
             origin.x = min(max(origin.x, bounds.minX + 4), bounds.maxX - size.width - 4)
             toolbar.setFrameOrigin(origin)
             toolbar.isHidden = false
+            positionTranslationBar(at: selection)
         } else {
+            translationBar?.isHidden = true
+            translationList?.isHidden = true
             toolbar.isHidden = true
         }
 
         // Toolbar moved above the selection: the size goes inside its top-left corner instead.
-        if let shown, !toolbar.isHidden, !sizeLabel.isHidden, toolbar.frame.insetBy(dx: -2, dy: -2).intersects(sizeLabel.frame) {
+        if let shown, !toolbar.isHidden, !sizeLabel.isHidden,
+            toolbar.frame.insetBy(dx: -2, dy: -2).intersects(sizeLabel.frame)
+        {
             sizeLabel.setFrameOrigin(NSPoint(x: shown.minX + 6, y: shown.maxY - sizeLabel.frame.height - 6))
         }
     }
@@ -608,7 +737,9 @@ final class CaptureOverlayView: NSView {
     // MARK: - Tools
 
     private func toolbarTapped(_ item: CaptureToolbar.Item) {
+        if item != .feature(.palette) { closePalette() }
         switch item {
+        case .feature(let feature): launch(feature)
         case .tool(let t): setTool(tool == t ? nil : t)
         case .undo: undo()
         case .save: perform(.save)
@@ -624,7 +755,7 @@ final class CaptureOverlayView: NSView {
         tool = t
         redrawMarks()
         refresh()
-        if let pointer { updateCursor(at: pointer) }
+        if let window { updateCursor(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
     }
 
     private func commitPendingArrow() {
@@ -635,12 +766,24 @@ final class CaptureOverlayView: NSView {
     }
 
     private func undo() {
+        // The eraser reserves an undo slot on mouse-down until mouse-up.
+        guard !isDraggingAnything else { return }
         if pendingArrow != nil {
             pendingArrow = nil
         } else if arrowStart != nil {
             arrowStart = nil
+        } else if let depth = privacyAfter, history.count <= depth {
+            privacyTask?.cancel()
+            privacyTask = nil
+            privacyStatus = nil
+            privacyAfter = nil
+            withoutAnimation { privacyLayer.path = nil }
+            refresh()
         } else if let previous = history.popLast() {
             marks = previous
+        } else if inline != nil {
+            endTranslation()
+            refresh()
         }
         redrawMarks()
     }
@@ -665,6 +808,7 @@ final class CaptureOverlayView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        toolbar.track(nil)
         if selection == nil {
             hoverRect = nil
             refresh()
@@ -673,9 +817,14 @@ final class CaptureOverlayView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        pointer = p
         session?.focus(self)
+        if overToolbar(p) {
+            updateCursor(at: p)
+            return
+        }
+        pointer = p
         if selection == nil {
+            loupe.update(at: p, source: frozen, in: bounds)
             // Redraw only when the pointer crosses into another window, not on every pixel.
             let snap = snapRect(at: p)
             if snap != hoverRect {
@@ -689,8 +838,18 @@ final class CaptureOverlayView: NSView {
         updateCursor(at: p)
     }
 
+    private func overToolbar(_ point: NSPoint) -> Bool {
+        [toolbar, translationBar, translationList, palette].contains {
+            guard let view = $0, !view.isHidden else { return false }
+            return view.frame.contains(point)
+        }
+    }
+
     private func updateCursor(at p: NSPoint) {
-        if let h = handle(at: p) {
+        toolbar.track(!toolbar.isHidden && toolbar.frame.contains(p) ? toolbar.convert(p, from: self) : nil)
+        if overToolbar(p) {
+            NSCursor.arrow.set()
+        } else if let h = handle(at: p) {
             switch h {
             case .left, .right: NSCursor.resizeLeftRight.set()
             case .top, .bottom: NSCursor.resizeUpDown.set()
@@ -709,6 +868,9 @@ final class CaptureOverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = clamp(convert(event.locationInWindow, from: nil))
+        guard !overToolbar(p) else { return }
+        if palette != nil { closePalette(); refresh(); return }
+        guard !privacyLocked else { return }
         if let tool, let selection, handle(at: p) == nil {
             guard selection.contains(p) else { return }
             let q = clamp(p, to: selection)
@@ -749,6 +911,7 @@ final class CaptureOverlayView: NSView {
             perform(.copy)
             return
         }
+        guard privacyAfter == nil else { return }
         if let h = handle(at: p), let selection {
             drag = .resizing(h, original: selection)
         } else if tool == nil, let selection, selection.contains(p) {
@@ -800,8 +963,16 @@ final class CaptureOverlayView: NSView {
             session?.didBeginSelection(on: self)
             resetMarks()
             selection = Self.rect(start, p)
+            if let window {
+                let span = Self.rect(start, convert(event.locationInWindow, from: nil))
+                session?.previewSpan(from: self, rect: window.convertToScreen(span))
+            }
         case .selecting(let start):
             selection = Self.rect(start, p)
+            if let window {
+                let span = Self.rect(start, convert(event.locationInWindow, from: nil))
+                session?.previewSpan(from: self, rect: window.convertToScreen(span))
+            }
         case .moving(let offset):
             guard var r = selection else { return }
             r.origin = NSPoint(x: p.x - offset.x, y: p.y - offset.y)
@@ -809,15 +980,26 @@ final class CaptureOverlayView: NSView {
             r.origin.y = min(max(r.minY, bounds.minY), bounds.maxY - r.height)
             selection = r
         case .resizing(let h, let o):
-            var minX = o.minX, maxX = o.maxX, minY = o.minY, maxY = o.maxY
+            var minX = o.minX
+            var maxX = o.maxX
+            var minY = o.minY
+            var maxY = o.maxY
             switch h {
-            case .topLeft: minX = p.x; maxY = p.y
+            case .topLeft:
+                minX = p.x
+                maxY = p.y
             case .top: maxY = p.y
-            case .topRight: maxX = p.x; maxY = p.y
+            case .topRight:
+                maxX = p.x
+                maxY = p.y
             case .right: maxX = p.x
-            case .bottomRight: maxX = p.x; minY = p.y
+            case .bottomRight:
+                maxX = p.x
+                minY = p.y
             case .bottom: minY = p.y
-            case .bottomLeft: minX = p.x; minY = p.y
+            case .bottomLeft:
+                minX = p.x
+                minY = p.y
             case .left: minX = p.x
             }
             selection = Self.rect(NSPoint(x: minX, y: minY), NSPoint(x: maxX, y: maxY))
@@ -828,11 +1010,12 @@ final class CaptureOverlayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if case .selecting = drag, session?.finishSpan() == true { return }
         let p = clamp(convert(event.locationInWindow, from: nil))
         switch drag {
         case .erasing:
             // Nothing was wiped: this drag is not an undo step.
-            if !erasedInDrag { history.removeLast() }
+            if !erasedInDrag { _ = history.popLast() }
             lastEraserPoint = nil
             drag = .none
             redrawMarks()
@@ -863,7 +1046,8 @@ final class CaptureOverlayView: NSView {
             // A click without dragging takes the window (or screen) under the pointer.
             if selection == nil {
                 session?.didBeginSelection(on: self)
-                selection = snapRect(at: p)
+                selection = pixelAligned(snapRect(at: p))
+                clickedWindow = frozen.windows.first { $0.0.contains(p) }?.1
             }
         default:
             break
@@ -886,6 +1070,7 @@ final class CaptureOverlayView: NSView {
     /// Right click confirms an arrow placed by clicks; otherwise it drops the selection, or
     /// leaves when there is none (as in Snipaste).
     override func rightMouseDown(with event: NSEvent) {
+        guard !overToolbar(convert(event.locationInWindow, from: nil)) else { return }
         if pendingArrow != nil {
             commitPendingArrow()
             redrawMarks()
@@ -894,6 +1079,11 @@ final class CaptureOverlayView: NSView {
             redrawMarks()
         } else if tool != nil {
             setTool(nil)
+        } else if inline != nil {
+            endTranslation()
+            refresh()
+        } else if privacyAfter != nil {
+            undo()
         } else if selection != nil {
             selection = nil
             hoverRect = snapRect(at: convert(event.locationInWindow, from: nil))
@@ -905,6 +1095,133 @@ final class CaptureOverlayView: NSView {
         }
     }
 
+    // MARK: - Translation inside the frozen selection
+
+    private func beginTranslation() {
+        guard let rect = selection, !isDraggingAnything else { NSSound.beep(); return }
+        setTool(nil)
+        guard let source = renderSelection(rect) else { return }
+        // The OCR and optional image service only receive the marked pixels.
+        // Keep the original undo chain intact when T or Esc removes the translation.
+        priorMarks = marks
+        priorHistory = history
+        marks = []
+        history = []
+        let model = InlineTranslation(image: source) { [weak self] output in
+            guard let self, let inline = self.inline else { return }
+            self.translationList?.isHidden = true
+            self.withoutAnimation {
+                self.translatedLayer.contents = inline.compare ? inline.source : (output ?? inline.source)
+                self.mosaicImageStorage = nil
+                self.mosaicLayer.contents = nil
+            }
+            self.redrawMarks()
+            self.window?.makeFirstResponder(self)
+        }
+        model.showDraft = { [weak self, weak model] image in
+            guard let self, let model, self.inline === model, !model.compare else { return }
+            self.withoutAnimation { self.translatedLayer.contents = image ?? model.source }
+        }
+        inline = model
+        withoutAnimation {
+            translatedLayer.frame = rect
+            translatedLayer.contentsGravity = .resize
+            translatedLayer.contents = source
+        }
+        let host = NSHostingView(rootView: InlineTranslationBar(
+            model: model, prepare: { [weak self] in self?.prepareAppleTranslation() },
+            toggleList: { [weak self] in self?.toggleTranslationList() }, inPanel: true))
+        host.sizingOptions = []
+        translationBar = host
+        addSubview(host)
+        toolbar.rootView.translating = true
+        model.start()
+        refresh()
+    }
+
+    private func prepareAppleTranslation() {
+        guard let inline, appleHost == nil else { return }
+        if #available(macOS 15, *) {
+            let host = NSHostingView(rootView: AppleTranslationRequest(model: inline) { [weak self] in
+                guard let self else { return }
+                self.session?.allowSystemSheet(false)
+                self.appleHost?.removeFromSuperview()
+                self.appleHost = nil
+                self.session?.focus(self)
+                self.window?.makeFirstResponder(self)
+            })
+            host.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
+            appleHost = host
+            session?.allowSystemSheet(true)
+            NSApp.activate()
+            addSubview(host)
+        }
+    }
+
+    private func toggleTranslationList() {
+        guard let inline else { return }
+        inline.listVisible.toggle()
+        if translationList == nil {
+            let host = NSHostingView(rootView: InlinePairList(model: inline))
+            host.sizingOptions = []
+            translationList = host
+            addSubview(host)
+        }
+        refresh()
+        window?.makeFirstResponder(self)
+    }
+
+    private func positionTranslationBar(at rect: CGRect) {
+        guard let bar = translationBar, let inline else { return }
+        sizeLabel.isHidden = true
+        let width = min(388, bounds.width - 12)
+        var box = CGRect(x: min(bounds.maxX - width - 6, max(6, rect.maxX - width)),
+                         y: rect.maxY + 8, width: width, height: 46)
+        if box.maxY > bounds.maxY - 4 || box.intersects(toolbar.frame) {
+            let above = toolbar.frame.maxY + 6
+            let below = toolbar.frame.minY - box.height - 6
+            if toolbar.frame.minY >= rect.maxY && above + box.height <= bounds.maxY - 4 {
+                box.origin.y = above
+            } else if below >= 4 && toolbar.frame.maxY <= rect.minY {
+                box.origin.y = below
+            } else {
+                box.origin.y = min(bounds.maxY - box.height - 6, rect.maxY - box.height - 8)
+                box.origin.y = max(6, box.minY)
+            }
+        }
+        bar.frame = box
+        bar.isHidden = false
+        translationList?.isHidden = !inline.listVisible
+        let w = min(320, bounds.width - 12)
+        let x = rect.maxX + w + 10 < bounds.maxX ? rect.maxX + 6 : max(6, rect.minX - w - 6)
+        let h = min(340, bounds.height - 120)
+        translationList?.frame = CGRect(x: x, y: max(6, min(bounds.height - h - 6, box.minY - h - 6)), width: w, height: h)
+    }
+
+    private func endTranslation() {
+        guard let inline else { return }
+        inline.cancel()
+        self.inline = nil
+        if appleHost != nil { session?.allowSystemSheet(false) }
+        appleHost?.removeFromSuperview()
+        appleHost = nil
+        translationList?.removeFromSuperview()
+        translationList = nil
+        translationBar?.removeFromSuperview()
+        translationBar = nil
+        toolbar.rootView.translating = false
+        marks = priorMarks + marks
+        history = priorHistory + history.map { priorMarks + $0 }
+        priorMarks = []
+        priorHistory = []
+        withoutAnimation {
+            translatedLayer.contents = nil
+            mosaicLayer.contents = nil
+        }
+        mosaicImageStorage = nil
+        redrawMarks()
+    }
+
     // MARK: - Keys
 
     /// ⌘ shortcuts reach the app's menus before keyDown. The editor's menu has ⌘C (复制结果),
@@ -912,6 +1229,13 @@ final class CaptureOverlayView: NSView {
     /// capture, so the overlay takes them first.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // A foreground editor can also register single-letter menu commands.
+        // Consume the screenshot shortcuts before AppKit looks in that menu.
+        if flags.isEmpty, let letter = event.charactersIgnoringModifiers?.lowercased(),
+           Feature.allCases.contains(where: { $0.key == letter }) {
+            if !event.isARepeat { keyDown(with: event) }
+            return true
+        }
         guard flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() else {
             return super.performKeyEquivalent(with: event)
         }
@@ -927,15 +1251,31 @@ final class CaptureOverlayView: NSView {
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if let colors = palette?.rootView.model {
+            switch event.keyCode {
+            case 123: colors.move(.left); return
+            case 124: colors.move(.right); return
+            case 125: colors.move(.down); return
+            case 126: colors.move(.up); return
+            case 36, 76: colors.copy(); return
+            default: break
+            }
+        }
         switch event.keyCode {
-        case 53: // Esc
+        case 42 where inline != nil:
+            inline?.compare = true
+            withoutAnimation { translatedLayer.contents = inline?.source }
+            return
+        case 53:  // Esc
+            if palette != nil { closePalette(); refresh(); return }
+            if inline != nil { endTranslation(); refresh(); return }
             session?.complete(image: nil, scale: frozen.scale, action: nil)
             return
-        case 36, 76: // Return, Enter
+        case 36, 76:  // Return, Enter
             perform(.copy)
             return
-        case 123, 124, 125, 126: // Arrows nudge the selection; Shift moves 10 pt.
-            guard var r = selection, marks.isEmpty else { return }
+        case 123, 124, 125, 126:  // Arrows nudge the selection; Shift moves 10 pt.
+            guard privacyAfter == nil, var r = selection, marks.isEmpty else { return }
             let step: CGFloat = flags.contains(.shift) ? 10 : 1 / frozen.scale
             switch event.keyCode {
             case 123: r.origin.x -= step
@@ -953,34 +1293,175 @@ final class CaptureOverlayView: NSView {
         }
         if flags.contains(.command) {
             switch chars {
-            case "c": perform(.copy); return
-            case "s": perform(.save); return
-            case "z": undo(); return
+            case "c":
+                perform(.copy)
+                return
+            case "s":
+                perform(.save)
+                return
+            case "z":
+                undo()
+                return
             default: break
             }
+        } else if let feature = Feature.allCases.first(where: { $0.key == chars }) {
+            launch(feature)
+            return
         } else if selection != nil {
             switch chars {
-            case "e": perform(.edit); return
-            case "p": setTool(tool == .pen ? nil : .pen); return
-            case "a": setTool(tool == .arrow ? nil : .arrow); return
-            case "m": setTool(tool == .mosaic ? nil : .mosaic); return
-            case "x": setTool(tool == .eraser ? nil : .eraser); return
+            case "b":
+                setTool(tool == .pen ? nil : .pen)
+                return
+            case "v":
+                setTool(tool == .arrow ? nil : .arrow)
+                return
+            case "m":
+                setTool(tool == .mosaic ? nil : .mosaic)
+                return
+            case "x":
+                setTool(tool == .eraser ? nil : .eraser)
+                return
             default: break
             }
         }
         super.keyDown(with: event)
     }
 
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 42, let inline {
+            inline.compare = false
+            withoutAnimation { translatedLayer.contents = inline.result ?? inline.draft ?? inline.source }
+            return
+        }
+        super.keyUp(with: event)
+    }
+
     // MARK: - Result
 
+    private func closePalette() {
+        guard let palette else { return }
+        palette.removeFromSuperview()
+        self.palette = nil
+        window?.makeFirstResponder(self)
+        toolbar.rootView.picking = false
+    }
+
+    private func togglePalette(_ rect: CGRect) {
+        if palette != nil { closePalette(); return }
+        setTool(nil)
+        guard let source = renderSelection(rect) else { return }
+        let host = NSHostingView(rootView: PaletteView(model: PaletteSelection(source)) { [weak self] in
+            self?.closePalette()
+        })
+        host.sizingOptions = []
+        let area = bounds.insetBy(dx: 8, dy: 8)
+        let size = CGSize(width: 296, height: 306)
+        var box = ResultLayout.frame(near: rect, size: size, within: area)
+        if box.intersects(toolbar.frame) {
+            let above = toolbar.frame.maxY + 8
+            let below = toolbar.frame.minY - box.height - 8
+            if above + box.height <= area.maxY { box.origin.y = above }
+            else if below >= area.minY { box.origin.y = below }
+        }
+        host.frame = box
+        addSubview(host)
+        palette = host
+        toolbar.rootView.picking = true
+    }
+
+    private func startPrivacy(_ rect: CGRect) {
+        guard inline == nil, privacyTask == nil, privacyLayer.path == nil else { return }
+        setTool(nil)
+        guard let source = renderSelection(rect) else { return }
+        privacyAfter = history.count
+        privacyStatus = "正在识别…  ⌘Z 取消"
+        redrawMarks()
+        refresh()
+        privacyTask = Task { [weak self] in
+            let result = try? await DetectionService.shared.detect(in: source)
+            guard !Task.isCancelled, let self else { return }
+            self.privacyTask = nil
+            defer { self.refresh() }
+            guard let result, !result.isEmpty else {
+                self.privacyStatus = result == nil ? "识别失败 · ⌘Z 返回" : "未发现敏感信息 · ⌘Z 返回"
+                return
+            }
+            let path = CGMutablePath()
+            for suggestion in result {
+                let box = suggestion.rect.integral.intersection(CGRect(x: 0, y: 0, width: source.width, height: source.height))
+                guard !box.isEmpty else { self.privacyStatus = "位置异常 · ⌘Z 返回"; return }
+                let s = self.frozen.scale
+                path.addRect(CGRect(x: rect.minX + box.minX / s, y: rect.minY + box.minY / s,
+                                    width: box.width / s, height: box.height / s))
+            }
+            self.withoutAnimation { self.privacyLayer.path = path }
+            self.privacyStatus = "已打码 \(result.count) 处，请核对"
+        }
+    }
+
+    private func launch(_ feature: Feature) {
+        if feature != .palette { closePalette() }
+        if feature == .record && Recorder.shared.active {
+            session?.cancel()
+            Recorder.shared.stop()
+            return
+        }
+        guard !isDraggingAnything else { return }
+        if feature == .redact {
+            guard let selection else { NSSound.beep(); return }
+            startPrivacy(selection)
+            return
+        }
+        if privacyLocked || (privacyAfter != nil && [.translate, .palette, .record, .scroll].contains(feature)) {
+            NSSound.beep()
+            return
+        }
+        if feature == .palette, let selection {
+            if inline == nil || inline?.result != nil { togglePalette(selection) }
+            return
+        }
+        if feature == .translate {
+            if inline == nil { beginTranslation() }
+            else { endTranslation(); refresh() }
+            return
+        }
+        if feature == .edit {
+            perform(.edit)
+            return
+        }
+        if feature == .palette, selection == nil {
+            let p = convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+            let x = Int(p.x * frozen.scale)
+            let y = Int((bounds.height - p.y) * frozen.scale)
+            if let pixel = frozen.image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) {
+                copyText(Palette.samples(pixel).first?.hex ?? "")
+                session?.cancel()
+            }
+            return
+        }
+        guard let rect = selection ?? (feature == .record ? bounds : nil) else {
+            NSSound.beep()
+            return
+        }
+        let region = CaptureRegion(screen: frozen.screen, rect: rect, windowID: clickedWindow)
+        if feature == .record || feature == .scroll {
+            session?.complete(image: frozen.image, scale: frozen.scale, action: .feature(feature, region))
+        } else {
+            perform(.feature(feature, region))
+        }
+    }
+
     private func perform(_ action: CaptureAction) {
+        guard !privacyLocked else { NSSound.beep(); return }
+        // Never export an untranslated frame while a translation is pending or failed.
+        if let inline, inline.result == nil { NSSound.beep(); return }
         // Return or E without a selection takes what is highlighted.
         if selection == nil, let hoverRect {
             selection = hoverRect
         }
         commitPendingArrow()
         guard let selection else { return }
-        if action == .edit {
+        if case .edit = action {
             guard let clean = renderSelection(selection, withMarks: false) else { return }
             session?.complete(image: clean, marks: pixelMarks(in: selection), scale: frozen.scale, action: action)
         } else {
@@ -995,8 +1476,10 @@ final class CaptureOverlayView: NSView {
         return marks.map { mark in
             switch mark {
             case .pen(let pts): CapturePixelMark(kind: .pen, points: pts.map(px), width: CaptureInk.penWidth * s)
-            case .arrow(let a, let b): CapturePixelMark(kind: .arrow, points: [px(a), px(b)], width: CaptureInk.arrowWidth * s)
-            case .mosaic(let pts): CapturePixelMark(kind: .mosaic, points: pts.map(px), width: CaptureInk.mosaicWidth * s)
+            case .arrow(let a, let b):
+                CapturePixelMark(kind: .arrow, points: [px(a), px(b)], width: CaptureInk.arrowWidth * s)
+            case .mosaic(let pts):
+                CapturePixelMark(kind: .mosaic, points: pts.map(px), width: CaptureInk.mosaicWidth * s)
             }
         }
     }
@@ -1005,22 +1488,39 @@ final class CaptureOverlayView: NSView {
     /// can be freed right away).
     private func renderSelection(_ rect: NSRect, withMarks: Bool = true) -> CGImage? {
         let s = frozen.scale
-        let width = Int((rect.width * s).rounded()), height = Int((rect.height * s).rounded())
-        guard width >= 1, height >= 1, let ctx = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: frozen.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else { return nil }
+        let width = Int((rect.width * s).rounded())
+        let height = Int((rect.height * s).rounded())
+        guard width >= 1, height >= 1,
+            let ctx = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: frozen.image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )
+        else { return nil }
         // Same coordinates as the overlay: points, bottom-left origin.
         ctx.scaleBy(x: s, y: s)
         ctx.translateBy(x: -rect.minX, y: -rect.minY)
         ctx.interpolationQuality = .none
-        ctx.draw(frozen.image, in: bounds)
-        guard withMarks else { return ctx.makeImage() }
+        if let result = inline?.result {
+            ctx.draw(result, in: rect)
+        } else {
+            ctx.draw(frozen.image, in: bounds)
+        }
+        func finish() -> CGImage? {
+            // Cover after all annotations, including for the clean editor base.
+            if let path = privacyLayer.path {
+                ctx.setShouldAntialias(false)
+                ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+                ctx.addPath(path)
+                ctx.fillPath()
+            }
+            return ctx.makeImage()
+        }
+        guard withMarks else { return finish() }
 
         let mosaicPath = CGMutablePath()
         for case .mosaic(let pts) in marks {
@@ -1034,7 +1534,7 @@ final class CaptureOverlayView: NSView {
             ctx.setLineJoin(.round)
             ctx.replacePathWithStrokedPath()
             ctx.clip()
-            ctx.draw(mosaicImage, in: bounds)
+            ctx.draw(mosaicImage, in: inline == nil ? bounds : rect)
             ctx.restoreGState()
         }
 
@@ -1060,7 +1560,7 @@ final class CaptureOverlayView: NSView {
                 break
             }
         }
-        return ctx.makeImage()
+        return finish()
     }
 }
 
@@ -1071,6 +1571,7 @@ final class PassthroughView: NSView {
 
 /// "1280 × 720" above the selection.
 final class CaptureSizeLabel: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     var text = "" { didSet { needsDisplay = true } }
 
     private var attributes: [NSAttributedString.Key: Any] {
@@ -1089,183 +1590,304 @@ final class CaptureSizeLabel: NSView {
     }
 }
 
-/// 画笔 箭头 马赛克 | 撤销 | 保存 精修 | ✕ ✓ — one dark bar of icon buttons, drawn by hand so it
-/// looks the same on every system version.
-final class CaptureToolbar: NSView {
-    enum Item: Equatable {
+final class CaptureToolbar: NSHostingView<CaptureStrip> {
+    enum Item: Hashable {
         case tool(CaptureTool)
-        case undo
-        case save
-        case edit
-        case cancel
-        case copy
+        case feature(Feature)
+        case undo, save, edit, cancel, copy
     }
+    var selectedTool: CaptureTool? { didSet { if oldValue != selectedTool { rootView.selected = selectedTool } } }
+    var canUndo = false { didSet { if oldValue != canUndo { rootView.canUndo = canUndo } } }
 
-    private struct Slot {
-        let item: Item?
-        let symbol: String
-        let tip: String
-        var frame: NSRect = .zero
+    convenience init(availableWidth: CGFloat, onTap: @escaping (Item) -> Void) {
+        self.init(rootView: CaptureStrip(availableWidth: availableWidth, tap: onTap))
+        setFrameSize(fittingSize)
     }
-
-    static let buttonSize: CGFloat = 30
-    private static let pad: CGFloat = 5
-    private static let gap: CGFloat = 2
-    private static let separator: CGFloat = 11
-
-    private var slots: [Slot] = []
-    private let onTap: (Item) -> Void
-    private var hovered: Int?
-    private var pressed: Int?
-
-    var selectedTool: CaptureTool? { didSet { if oldValue != selectedTool { needsDisplay = true } } }
-    var canUndo = false { didSet { if oldValue != canUndo { needsDisplay = true } } }
-
-    init(onTap: @escaping (Item) -> Void) {
-        self.onTap = onTap
-        super.init(frame: .zero)
-        let layout: [Slot] = [
-            Slot(item: .tool(.pen), symbol: "pencil.tip", tip: "画笔 (P)"),
-            Slot(item: .tool(.arrow), symbol: "arrow.up.right", tip: "箭头 (A)：拖动画出；或点两下定起点和终点，右键确认"),
-            Slot(item: .tool(.mosaic), symbol: "checkerboard.rectangle", tip: "马赛克 (M)"),
-            Slot(item: .tool(.eraser), symbol: "eraser", tip: "橡皮擦 (X)：划过标注即可擦掉"),
-            Slot(item: nil, symbol: "", tip: ""),
-            Slot(item: .undo, symbol: "arrow.uturn.backward", tip: "撤销 (⌘Z)"),
-            Slot(item: nil, symbol: "", tip: ""),
-            Slot(item: .save, symbol: "square.and.arrow.down", tip: "保存 (⌘S)"),
-            Slot(item: .edit, symbol: "slider.horizontal.3", tip: "精修 (E)：在猫猫藏藏里细调、自动识别打码、压缩；标注仍可修改，按住眼睛可看原图"),
-            Slot(item: nil, symbol: "", tip: ""),
-            Slot(item: .cancel, symbol: "xmark", tip: "取消 (Esc)"),
-            Slot(item: .copy, symbol: "checkmark", tip: "复制到剪贴板 (↩ 或双击)"),
-        ]
-        var x = Self.pad
-        for var slot in layout {
-            if slot.item == nil {
-                slot.frame = NSRect(x: x, y: Self.pad, width: Self.separator, height: Self.buttonSize)
-                x += Self.separator
-            } else {
-                slot.frame = NSRect(x: x, y: Self.pad, width: Self.buttonSize, height: Self.buttonSize)
-                x += Self.buttonSize + Self.gap
-            }
-            slots.append(slot)
-        }
-        setFrameSize(NSSize(width: x - Self.gap + Self.pad, height: Self.buttonSize + Self.pad * 2))
-        wantsLayer = true
-        for slot in slots where slot.item != nil {
-            addToolTip(slot.frame, owner: slot.tip as NSString, userData: nil)
-        }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.arrow.set() }
+    /// Tooltips from NSHelpManager can appear behind a screen-saver level panel.
+    /// Keep this label inside the overlay, away from the active hit region.
+    private let hint = CaptureSizeLabel()
+    private var hintTask: Task<Void, Never>?
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-    }
-
-    private func index(at p: NSPoint) -> Int? {
-        slots.firstIndex { $0.item != nil && $0.frame.contains(p) }
+    func track(_ point: NSPoint?) {
+        let hit = point.flatMap { location in
+            rootView.hover.targets.first { $0.value.frame.contains(location) }
+        }
+        let hover = rootView.hover
+        guard hover.item != hit?.key else { return }
+        hover.item = hit?.key
+        hintTask?.cancel()
+        hintTask = nil
+        hint.removeFromSuperview()
+        guard let hit else { return }
+        hintTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(320))
+            guard let self, !Task.isCancelled, !isHidden, let host = superview,
+                NSEvent.pressedMouseButtons == 0 else { return }
+            hint.text = hit.key == .undo && !canUndo ? "暂无可撤销的标注" : hit.value.label
+            hint.sizeToFit()
+            let x = frame.minX + hit.value.frame.midX - hint.frame.width / 2
+            let below = frame.minY - hint.frame.height - 6
+            let y = below > 4 ? below : frame.maxY + 6
+            hint.setFrameOrigin(NSPoint(
+                x: min(max(4, x), host.bounds.width - hint.frame.width - 4), y: y))
+            host.addSubview(hint)
+        }
     }
 
     override func mouseMoved(with event: NSEvent) {
-        let i = index(at: convert(event.locationInWindow, from: nil))
-        if i != hovered {
-            hovered = i
-            needsDisplay = true
-        }
+        super.mouseMoved(with: event)
+        track(convert(event.locationInWindow, from: nil))
         NSCursor.arrow.set()
     }
 
-    override func mouseExited(with event: NSEvent) {
-        hovered = nil
-        needsDisplay = true
+    override func viewDidHide() {
+        track(nil)
+        super.viewDidHide()
+    }
+    override func rightMouseDown(with event: NSEvent) {}
+}
+
+// The capture panel deliberately leaves the previous app active. Track the
+// actual SwiftUI hit frames with AppKit so hover works even when inactive.
+@MainActor final class CaptureHover: ObservableObject {
+    struct Target {
+        let frame: CGRect
+        let label: String
+    }
+    var targets: [CaptureToolbar.Item: Target] = [:]
+    @Published var item: CaptureToolbar.Item?
+}
+
+struct CaptureStrip: View {
+    @ObservedObject var hover = CaptureHover()
+    var selected: CaptureTool?
+    var translating = false
+    var protected = false
+    var locked = false
+    var picking = false
+    var canUndo = false
+    let availableWidth: CGFloat
+    let tap: (CaptureToolbar.Item) -> Void
+    @ObservedObject var recorder = Recorder.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    // All 16 actions use the same hit rectangle, including the gaps around symbols.
+    private var side: CGFloat { min(36, floor((availableWidth - 48) / 16)) }
+    private var separator: some View {
+        Divider().frame(height: 18).padding(.horizontal, 6)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        pressed = index(at: convert(event.locationInWindow, from: nil))
-        needsDisplay = true
+    var body: some View {
+        HStack(spacing: 0) {
+            button(.tool(.pen), "pencil", "画笔", "B")
+            button(.tool(.arrow), "arrow.up.right", "箭头", "V")
+            button(.tool(.mosaic), "checkerboard.rectangle", "马赛克", "M")
+            button(.tool(.eraser), "eraser", "橡皮擦", "X")
+            button(.undo, "arrow.uturn.backward", "撤销", "⌘Z").disabled(!canUndo)
+            separator
+            ForEach(Feature.allCases.filter { $0 != .edit }, id: \.self) { feature in
+                let stop = feature == .record && recorder.active
+                button(.feature(feature), stop ? "stop.circle.fill" : feature.icon,
+                       stop ? "结束录屏" : feature.title, feature.key.uppercased(), stopping: stop)
+            }
+            separator
+            button(.save, "square.and.arrow.down", "保存", "⌘S")
+            button(.edit, Feature.edit.icon, Feature.edit.title, Feature.edit.key.uppercased())
+            button(.cancel, "xmark", "取消", "Esc")
+            button(.copy, "checkmark", "复制", "↩")
+        }
+        .padding(5)
+        .coordinateSpace(name: "captureStrip")
+        .environment(\.controlActiveState, .active)
+        .background {
+            Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency ? 1 : 0.34))
+        }
+        .floatingGlassCapsule()
+        .fixedSize()
     }
 
-    override func mouseDragged(with event: NSEvent) {}
-
-    override func mouseUp(with event: NSEvent) {
-        let i = index(at: convert(event.locationInWindow, from: nil))
-        let tapped = pressed
-        pressed = nil
-        needsDisplay = true
-        if let i, i == tapped, let item = slots[i].item {
-            if item == .undo && !canUndo { return }
-            onTap(item)
+    // Balance symbol ink in a shared hit area. SF Symbols align to a text
+    // baseline, which leaves the heavy lower edge of the save tray too low.
+    private func symbolOffset(_ item: CaptureToolbar.Item) -> CGFloat {
+        switch item {
+        case .save: -1.5
+        case .tool(.pen), .feature(.record), .feature(.palette): -0.5
+        default: 0
         }
     }
 
-    override func rightMouseDown(with event: NSEvent) {}
-
-    func removeTrackingAreas() {
-        trackingAreas.forEach(removeTrackingArea)
-        removeAllToolTips()
+    private func disabled(_ item: CaptureToolbar.Item) -> Bool {
+        switch item {
+        case .undo, .cancel: false
+        case .feature(.record) where recorder.active: false
+        case .feature(.redact): translating || (protected && !locked)
+        case .feature(.palette), .feature(.record), .feature(.scroll), .feature(.translate): protected
+        default: locked
+        }
     }
 
+    private func button(_ item: CaptureToolbar.Item, _ icon: String, _ label: String, _ shortcut: String,
+                        stopping: Bool = false) -> some View {
+        let active = (protected && item == .feature(.redact)) || (picking && item == .feature(.palette))
+            || (translating && item == .feature(.translate)) || (selected.map { item == .tool($0) } ?? false)
+        return Button { tap(item) } label: {
+            Image(systemName: icon)
+                .symbolRenderingMode(.monochrome)
+                .font(.system(size: min(16, side * 0.48), weight: .medium))
+                .offset(y: symbolOffset(item))
+        }
+        .buttonStyle(ToolButtonStyle(selected: active, primary: item == .copy, stopping: stopping,
+                                        side: side, hovering: hover.item == item))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("captureStrip")) } action: { frame in
+            hover.targets[item] = .init(frame: frame, label: "\(label)   \(shortcut)")
+        }
+        .disabled(disabled(item))
+        .accessibilityLabel(label)
+        .accessibilityHint("快捷键 \(shortcut)")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+final class CaptureLoupe: NSView {
+    private var sample: CGImage?
+    private var hex = ""
+    private var lastPoint = CGPoint(x: -1, y: -1)
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    func update(at p: CGPoint, source: FrozenScreen, in bounds: CGRect) {
+        let point = CGPoint(x: floor(p.x * source.scale), y: floor((bounds.height - p.y) * source.scale))
+        guard point != lastPoint || isHidden else { return }
+        lastPoint = point
+        let patch = CGRect(x: point.x - 7, y: point.y - 7, width: 15, height: 15)
+        guard let pixels = source.image.cropping(to: patch),
+            let center = source.image.cropping(to: CGRect(origin: point, size: CGSize(width: 1, height: 1))),
+            let color = Palette.samples(center).first
+        else {
+            isHidden = true
+            return
+        }
+        sample = pixels
+        hex = color.hex
+        frame = CGRect(
+            x: p.x + 148 < bounds.width ? p.x + 20 : p.x - 144, y: p.y > 175 ? p.y - 166 : p.y + 18, width: 124,
+            height: 148)
+        isHidden = false
+        needsDisplay = true
+    }
     override func draw(_ dirtyRect: NSRect) {
-        let bar = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
-        NSColor(white: 0.13, alpha: 0.94).setFill()
-        bar.fill()
-        NSColor(white: 1, alpha: 0.12).setStroke()
-        bar.lineWidth = 1
-        bar.stroke()
+        guard let sample, let context = NSGraphicsContext.current?.cgContext else { return }
+        NSColor.black.withAlphaComponent(0.84).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
+        context.interpolationQuality = .none
+        let x = 58 - min(7, lastPoint.x) * 8
+        let y = 80 - (CGFloat(sample.height) - 1 - min(7, lastPoint.y)) * 8
+        context.draw(
+            sample, in: CGRect(x: x, y: y, width: CGFloat(sample.width) * 8, height: CGFloat(sample.height) * 8))
+        context.setLineWidth(2)
+        context.setStrokeColor(NSColor.white.cgColor)
+        context.stroke(CGRect(x: 57, y: 79, width: 10, height: 10))
+        context.setStrokeColor(NSColor.black.cgColor)
+        context.stroke(CGRect(x: 55, y: 77, width: 14, height: 14))
+        ("C  " + hex as NSString).draw(
+            at: CGPoint(x: 19, y: 5),
+            withAttributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor.white,
+            ])
+    }
+}
 
-        for (i, slot) in slots.enumerated() {
-            guard let item = slot.item else {
-                NSColor(white: 1, alpha: 0.16).setFill()
-                NSRect(x: slot.frame.midX - 0.5, y: slot.frame.minY + 8, width: 1, height: slot.frame.height - 16).fill()
-                continue
-            }
-            let isSelected: Bool = {
-                if case .tool(let t) = item { return t == selectedTool }
-                return false
-            }()
-            let disabled = item == .undo && !canUndo
-            let box = NSBezierPath(roundedRect: slot.frame.insetBy(dx: 1, dy: 1), xRadius: 7, yRadius: 7)
-            if isSelected {
-                NSColor.controlAccentColor.setFill()
-                box.fill()
-            } else if !disabled, i == pressed {
-                NSColor(white: 1, alpha: 0.24).setFill()
-                box.fill()
-            } else if !disabled, i == hovered {
-                NSColor(white: 1, alpha: 0.13).setFill()
-                box.fill()
-            }
+struct SpanningPreview: View {
+    let image: CGImage
+    let scale: CGFloat
+    @State private var tool: Feature?
+    @State private var palette: PaletteSelection?
+    @State private var output: CGImage?
+    @State private var draft: CGImage?
+    @State private var translation: InlineTranslation?
+    @State private var note = ""
+    @State private var compare = false
 
-            let tint: NSColor
-            if disabled {
-                tint = NSColor(white: 1, alpha: 0.3)
-            } else if isSelected {
-                tint = .white
-            } else if item == .copy {
-                tint = NSColor(srgbRed: 0.27, green: 0.84, blue: 0.47, alpha: 1)
-            } else if case .tool(.pen) = item {
-                tint = CaptureInk.color.blended(withFraction: 0.25, of: .white) ?? CaptureInk.color
-            } else {
-                tint = NSColor(white: 1, alpha: 0.9)
+    private func clear() {
+        translation?.cancel()
+        translation = nil
+        note = ""
+        output = nil
+        draft = nil
+        compare = false
+        tool = nil
+        palette = nil
+    }
+
+    var body: some View {
+        VStack {
+            HStack {
+                Image(decorative: compare && tool == .translate ? image : output ?? draft ?? image, scale: scale)
+                    .resizable().scaledToFit()
+                if tool == .ocr {
+                    ReadingView(image: image, scale: scale, close: clear).frame(width: 336)
+                } else if let palette {
+                    PaletteView(model: palette, close: clear).frame(width: 304)
+                }
             }
-            let weight: NSFont.Weight = item == .copy || item == .cancel ? .bold : .medium
-            let config = NSImage.SymbolConfiguration(pointSize: 14, weight: weight)
-                .applying(.init(paletteColors: [tint]))
-            if let image = NSImage(systemSymbolName: slot.symbol, accessibilityDescription: slot.tip)?
-                .withSymbolConfiguration(config) {
-                let size = image.size
-                image.draw(in: NSRect(
-                    x: slot.frame.midX - size.width / 2,
-                    y: slot.frame.midY - size.height / 2,
-                    width: size.width,
-                    height: size.height
-                ))
+            if let translation {
+                EditorTranslationBar(model: translation, compare: compare, close: clear)
             }
+            HStack {
+                if tool == .redact {
+                    Text(note)
+                    Button("撤销打码", action: clear).keyboardShortcut("z")
+                } else if tool != .translate {
+                    ForEach([Feature.redact, .ocr, .translate, .palette], id: \.self) { f in
+                        Button {
+                            if tool == f { clear(); return }
+                            clear()
+                            tool = f
+                            if f == .palette { palette = PaletteSelection(image) }
+                            if f == .translate {
+                                let model = InlineTranslation(image: image) {
+                                    draft = nil
+                                    output = $0
+                                }
+                                model.showDraft = { draft = $0 }
+                                translation = model
+                                model.start()
+                            }
+                        } label: {
+                            Label(f.title, systemImage: f.icon)
+                        }.labelStyle(.iconOnly).buttonStyle(ToolButtonStyle(selected: tool == f)).help(f.title)
+                    }
+                }
+                Group {
+                    Button("贴图", systemImage: Feature.pin.icon) {
+                        Feature.pin.open(output ?? image, scale: scale)
+                    }.labelStyle(.iconOnly)
+                    OutputButtons(scale: scale) { output ?? image }
+                }.disabled((tool == .translate || tool == .redact) && output == nil)
+            }.padding(10).floatingGlassCapsule()
+        }.padding()
+        .onDisappear { translation?.cancel() }
+        .onKeyPress("\\", phases: [.down, .up]) { press in
+            guard tool == .translate else { return .ignored }
+            compare = press.phase == .down
+            return .handled
+        }
+        .task(id: tool) {
+            guard tool == .redact else { return }
+            note = "正在识别…"
+            let items = try? await DetectionService.shared.detect(in: image)
+            guard !Task.isCancelled else { return }
+            guard let items, !items.isEmpty else {
+                note = items == nil ? "识别失败" : "未发现敏感信息"
+                return
+            }
+            output = Raster.make(image.width, image.height) { ctx in
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+                for item in items { ctx.fill(item.rect.integral) }
+            }
+            note = output == nil ? "图片过大" : "已打码 \(items.count) 处，请核对"
         }
     }
 }

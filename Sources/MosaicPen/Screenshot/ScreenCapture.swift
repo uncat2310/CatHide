@@ -5,6 +5,7 @@ import MosaicCore
 import UniformTypeIdentifiers
 
 extension KeyboardShortcuts.Name {
+    static let translateSelection = Self("translateSelection", initial:.init(.d,modifiers:[.control,.option]))
     /// Global: works while any app is in front. F1 by default, like Snipaste / PixPin.
     static let screenshot = Self("screenshot", initial: .init(.f1))
 }
@@ -16,7 +17,7 @@ struct FrozenScreen {
     /// Pixels per point of this capture.
     let scale: CGFloat
     /// Windows on this screen, front to back, in the screen's local coordinates (bottom-left origin).
-    let windows: [CGRect]
+    let windows: [(CGRect, CGWindowID)]
 }
 
 enum ScreenCaptureError: LocalizedError {
@@ -103,10 +104,10 @@ enum ScreenCapture {
             } catch {
                 throw ScreenCaptureError.failed(error.localizedDescription)
             }
-            let local = windowRects.compactMap { rect -> CGRect? in
+            let local = windowRects.compactMap { rect, id -> (CGRect,CGWindowID)? in
                 let clipped = rect.intersection(screen.frame)
                 guard !clipped.isNull, clipped.width >= 24, clipped.height >= 24 else { return nil }
-                return clipped.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+                return (clipped.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY),id)
             }
             result.append(FrozenScreen(
                 screen: screen,
@@ -119,13 +120,13 @@ enum ScreenCapture {
         return result
     }
 
-    private static func displayID(_ screen: NSScreen) -> CGDirectDisplayID? {
+    static func displayID(_ screen: NSScreen) -> CGDirectDisplayID? {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
     /// Normal app windows, front to back, in global Cocoa coordinates (origin at the bottom left
     /// of the main display).
-    private static func visibleWindowRects() -> [CGRect] {
+    private static func visibleWindowRects() -> [(CGRect, CGWindowID)] {
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] else { return [] }
         let mainHeight = NSScreen.screens.first?.frame.height ?? 0
@@ -136,12 +137,13 @@ enum ScreenCapture {
                   let cg = CGRect(dictionaryRepresentation: dict),
                   cg.width > 40, cg.height > 40 else { return nil }
             // Core Graphics uses a top-left origin.
-            return CGRect(x: cg.minX, y: mainHeight - cg.maxY, width: cg.width, height: cg.height)
+            guard let id = window[kCGWindowNumber as String] as? CGWindowID else { return nil }
+            return (CGRect(x: cg.minX, y: mainHeight - cg.maxY, width: cg.width, height: cg.height), id)
         }
     }
 }
 
-/// Clipboard and file output for screenshots. Nothing is written to disk unless the user saves.
+/// Standard screenshots stay in memory. Compressed file copies use one private cache directory.
 enum ScreenshotOutput {
     static func defaultFileName(date: Date = Date()) -> String {
         let f = DateFormatter()
@@ -165,16 +167,7 @@ enum ScreenshotOutput {
     @discardableResult
     static func copy(_ image: CGImage, scale: CGFloat) -> Bool {
         guard let png = pngData(image, scale: scale) else { return false }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setData(png, forType: .png)
-        // Some older apps only read TIFF.
-        let rep = NSBitmapImageRep(cgImage: image)
-        rep.size = NSSize(width: CGFloat(image.width) / max(1, scale), height: CGFloat(image.height) / max(1, scale))
-        if let tiff = rep.tiffRepresentation(using: .lzw, factor: 0) {
-            pb.setData(tiff, forType: .tiff)
-        }
-        return true
+        return ImageClipboard.write(png)
     }
 
     // MARK: - Compressed copies
@@ -182,7 +175,8 @@ enum ScreenshotOutput {
     /// The one temporary file used when copying a compressed JPEG / PNG (chat apps take a file
     /// more reliably than raw JPEG data). It is overwritten each time and deleted on quit.
     static var compressedCopyURL: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("CatHide-compressed", isDirectory: true)
+        URL.cachesDirectory.appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.local.cathide", isDirectory: true)
+            .appendingPathComponent("Clipboard", isDirectory: true)
     }
 
     static func copyCompressed(_ result: SmartCompressor.Result, baseName: String) -> Bool {
@@ -191,13 +185,15 @@ enum ScreenshotOutput {
         try? fm.removeItem(at: dir)
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let url = dir.appendingPathComponent(baseName).appendingPathExtension(result.format.fileExtension)
+            let file = (baseName as NSString).lastPathComponent
+            let safe = ["", ".", "..", "/"].contains(file) ? "图片" : file
+            let url = dir.appendingPathComponent(safe).appendingPathExtension(result.format.fileExtension)
             try result.data.write(to: url, options: .atomic)
             let pb = NSPasteboard.general
             pb.clearContents()
-            pb.writeObjects([url as NSURL])
-            pb.setData(result.data, forType: NSPasteboard.PasteboardType(result.format.utType.identifier))
-            return true
+            let fileWritten = pb.writeObjects([url as NSURL])
+            let dataWritten = pb.setData(result.data, forType: NSPasteboard.PasteboardType(result.format.utType.identifier))
+            return fileWritten || dataWritten
         } catch {
             return false
         }

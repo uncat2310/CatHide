@@ -6,19 +6,22 @@ import SwiftUI
 struct MosaicCanvasView: NSViewRepresentable {
     var state: MosaicDocumentState
     @Binding var currentFitScale: CGFloat
+    @Binding var isReading: Bool
+    var sampler: PaletteSelection? = nil
 
     @MainActor
     final class Coordinator {
-        var onFitScaleChanged: (CGFloat) -> Void
+        var onFitScaleChanged: (CGFloat, Bool) -> Void
 
-        init(onFitScaleChanged: @escaping (CGFloat) -> Void) {
+        init(onFitScaleChanged: @escaping (CGFloat, Bool) -> Void) {
             self.onFitScaleChanged = onFitScaleChanged
         }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator { fitScale in
+        Coordinator { fitScale, reading in
             DispatchQueue.main.async {
+                isReading = reading
                 if abs(currentFitScale - fitScale) > 0.001 {
                     currentFitScale = fitScale
                 }
@@ -34,6 +37,7 @@ struct MosaicCanvasView: NSViewRepresentable {
 
     func updateNSView(_ nsView: CanvasInteractiveView, context: Context) {
         nsView.state = state
+        nsView.sampler = sampler
         nsView.onFitScaleChanged = context.coordinator.onFitScaleChanged
         nsView.syncStateIfNeeded()
     }
@@ -50,12 +54,19 @@ final class CanvasInteractiveView: NSView {
     }
 
     var state: MosaicDocumentState
-    var onFitScaleChanged: ((CGFloat) -> Void)?
+    var onFitScaleChanged: ((CGFloat, Bool) -> Void)?
 
-    private var baseCompositedContext: CGContext?
-    private var baseCompositedImage: CGImage?
-    private var activeStrokeMaskContext: CGContext?
-    private var cachedActiveStrokeMask: CGImage?
+    weak var sampler: PaletteSelection? {
+        didSet {
+            guard oldValue !== sampler else { return }
+            needsDisplay = true
+            updateCursorIfNeeded(for: hoverPoint)
+        }
+    }
+    private var tiles: ImageTiles?
+    private var lastStrokeCount = -1
+    private var reportedScale: CGFloat = -1
+    private var reportedReading = false
     private var lastImageIdentifier: ObjectIdentifier?
     private var lastMaskRevision: Int = -1
     private var lastZoomMode: ZoomMode = .fit
@@ -65,6 +76,7 @@ final class CanvasInteractiveView: NSView {
     private var lastIsCropping: Bool = false
     private var lastCropRect: NormalizedCropRect = .full
     private var lastDraftCropRect: NormalizedCropRect = .full
+    private var lastTranslation: CGImage?
     private var lastIsComparingOriginal: Bool = false
 
     private var activeStroke: MosaicStroke?
@@ -113,6 +125,19 @@ final class CanvasInteractiveView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusCanvas()
+    }
+
+    private func focusCanvas() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, window.isKeyWindow,
+                  !self.state.isEditingTextInput, !(window.firstResponder is NSTextView) else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = trackingAreaRef {
@@ -142,13 +167,10 @@ final class CanvasInteractiveView: NSView {
     }
 
     func syncStateIfNeeded() {
-        guard let original = state.originalImage,
-              let previewOriginal = state.previewOriginalImage else {
-            let hadContent = baseCompositedImage != nil || lastImageIdentifier != nil
-            baseCompositedContext = nil
-            baseCompositedImage = nil
-            activeStrokeMaskContext = nil
-            cachedActiveStrokeMask = nil
+        guard let original = state.originalImage else {
+            let hadContent = tiles != nil
+            tiles = nil
+            lastStrokeCount = -1
             activeStroke = nil
             activeSelectionStartPixel = nil
             activeSelectionRectPixel = nil
@@ -163,7 +185,7 @@ final class CanvasInteractiveView: NSView {
 
         let currentID = ObjectIdentifier(original)
         let imageChanged = currentID != lastImageIdentifier
-        let revisionChanged = state.maskRevision != lastMaskRevision
+        let revisionChanged = state.maskRevision != lastMaskRevision || state.strokes.count != lastStrokeCount
         let zoomChanged = state.zoomMode != lastZoomMode
         let toolChanged = state.tool != lastTool
         let brushChanged = state.brushSize != lastBrushSize
@@ -171,11 +193,12 @@ final class CanvasInteractiveView: NSView {
         let croppingChanged = state.isCropping != lastIsCropping
         let cropChanged = state.cropRect != lastCropRect
         let draftCropChanged = state.draftCropRect != lastDraftCropRect
-        let compareChanged = state.isComparingOriginal != lastIsComparingOriginal
+        let compareChanged = state.isComparingOriginal != lastIsComparingOriginal || lastTranslation !== state.displayedTranslation
+        lastTranslation = state.displayedTranslation
 
+        if croppingChanged || imageChanged { focusCanvas() }
         if croppingChanged || toolChanged || imageChanged {
             activeStroke = nil
-            cachedActiveStrokeMask = nil
             activeSelectionStartPixel = nil
             activeSelectionRectPixel = nil
             activeCropHandle = nil
@@ -183,42 +206,26 @@ final class CanvasInteractiveView: NSView {
 
         let visible = activeVisiblePixelRect(for: original)
         if imageChanged || state.zoomMode == .fit || croppingChanged || cropChanged {
-            panOffset = .zero
+            panOffset = fitOffset
         } else if zoomChanged || multiImageChanged {
             let scale = effectiveDisplayScale()
-            panOffset = clampedPanOffset(
-                panOffset,
-                imageSize: CGSize(width: visible.width * scale, height: visible.height * scale)
+            let oldScale: CGFloat
+            switch lastZoomMode {
+            case .fit: oldScale = currentFitDisplayScale()
+            case .custom(let value): oldScale = value
+            }
+            panOffset = CanvasNavigationMath.zoomOffset(
+                panOffset, oldScale: oldScale, newScale: scale,
+                image: visible.size, viewport: openViewportSize
             )
         }
 
-        let shownStrokes = state.displayStrokes
-        if imageChanged || revisionChanged || (!shownStrokes.isEmpty && baseCompositedImage == nil) {
-            cachedActiveStrokeMask = nil
-            if shownStrokes.isEmpty {
-                baseCompositedContext = nil
-                baseCompositedImage = nil
-            } else if let ctx = MosaicRenderer.makeSurfaceContext(drawing: previewOriginal) {
-                MosaicRenderer.renderStrokes(
-                    shownStrokes,
-                    onto: ctx,
-                    width: previewOriginal.width,
-                    height: previewOriginal.height,
-                    scale: state.previewScale,
-                    original: previewOriginal,
-                    fallbackStyle: state.effectStyle,
-                    fallbackGranularity: state.granularity
-                ) { spec in
-                    state.previewEffectImage(for: spec)
-                }
-                baseCompositedContext = ctx
-                baseCompositedImage = ctx.makeImage()
-            }
-            if imageChanged {
-                activeStrokeMaskContext = nil
-            }
+        if imageChanged || revisionChanged || tiles == nil {
+            tiles = ImageTiles(original: original, strokes: state.displayStrokes,
+                               style: state.effectStyle, granularity: state.granularity)
             lastImageIdentifier = currentID
             lastMaskRevision = state.maskRevision
+            lastStrokeCount = state.strokes.count
         }
 
         lastZoomMode = state.zoomMode
@@ -268,7 +275,12 @@ final class CanvasInteractiveView: NSView {
     }
 
     private func reportFitScale() {
-        onFitScaleChanged?(currentFitDisplayScale())
+        let scale = currentFitDisplayScale()
+        let reading = readingScale != nil
+        guard abs(reportedScale - scale) > 0.001 || reportedReading != reading else { return }
+        reportedScale = scale
+        reportedReading = reading
+        onFitScaleChanged?(scale, reading)
     }
 
     private let topOverlayInset: CGFloat = 54
@@ -290,7 +302,25 @@ final class CanvasInteractiveView: NSView {
         return state.cropRect.pixelRect(width: original.width, height: original.height)
     }
 
+    private var readingScale: CGFloat? {
+        guard let original = state.originalImage, !state.isCropping, state.currentPDFPage == nil else { return nil }
+        return CanvasNavigationMath.readingScale(
+            image: activeVisiblePixelRect(for: original).size, viewport: openViewportSize,
+            isScrollCapture: state.currentItem?.isScrollCapture == true && state.rotationQuarterTurns.isMultiple(of: 2))
+    }
+
+    private var fitOffset: CGSize {
+        guard let scale = readingScale, let original = state.originalImage else { return .zero }
+        let height = activeVisiblePixelRect(for: original).height * scale
+        return CGSize(width: 0, height: (openViewportSize.height - height) / 2 - 14)
+    }
+
+    private func brushDiameter(at scale: CGFloat) -> CGFloat {
+        readingScale == nil ? state.brushDiameterInOriginalPixels : state.brushSize / max(scale, 0.001)
+    }
+
     private func currentFitDisplayScale() -> CGFloat {
+        if let readingScale { return readingScale }
         guard let original = state.originalImage, bounds.width > 0, bounds.height > 0 else {
             return 1.0
         }
@@ -325,7 +355,7 @@ final class CanvasInteractiveView: NSView {
         let width = visible.width * scale
         let height = visible.height * scale
         let effectivePan = state.zoomMode == .fit
-            ? .zero
+            ? fitOffset
             : clampedPanOffset(panOffset, imageSize: CGSize(width: width, height: height))
         let originX = (openViewportSize.width - width) / 2.0 + effectivePan.width
         let originY = bottomOverlayInset + (openViewportSize.height - height) / 2.0 + effectivePan.height
@@ -410,7 +440,7 @@ final class CanvasInteractiveView: NSView {
 
     private func brushCursorDirtyRect(at point: CGPoint?, displayScale: CGFloat) -> CGRect {
         guard let point else { return .null }
-        let diameter = max(6, state.brushDiameterInOriginalPixels * displayScale)
+        let diameter = max(6, brushDiameter(at: displayScale) * displayScale)
         let radius = diameter / 2.0 + 4.0
         return CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2.0, height: radius * 2.0)
     }
@@ -468,6 +498,7 @@ final class CanvasInteractiveView: NSView {
         panDragLastLocation = location
 
         if state.zoomMode == .fit {
+            panOffset = fitOffset
             state.zoomMode = .custom(currentFitDisplayScale())
             lastZoomMode = state.zoomMode
         }
@@ -494,6 +525,7 @@ final class CanvasInteractiveView: NSView {
         if isSpacePressed {
             return .openHand
         }
+        if sampler != nil { return .crosshair }
         if state.suggestions != nil {
             if let location, suggestion(at: location) != nil { return .pointingHand }
             return .arrow
@@ -507,7 +539,7 @@ final class CanvasInteractiveView: NSView {
             return .arrow
         }
         if let location, bounds.contains(location), currentImageRect().contains(location) {
-            return .crosshair
+            return state.translationID == nil ? .crosshair : .openHand
         }
         return .arrow
     }
@@ -542,8 +574,7 @@ final class CanvasInteractiveView: NSView {
         matColor.setFill()
         clipRect.fill()
 
-        guard let original = state.originalImage,
-              let previewOriginal = state.previewOriginalImage else {
+        guard let original = state.originalImage else {
             return
         }
 
@@ -585,26 +616,15 @@ final class CanvasInteractiveView: NSView {
             cgContext.clip(to: drawClip)
             cgContext.interpolationQuality = .high
 
-            if state.isComparingOriginal {
-                cgContext.draw(previewOriginal, in: fullDrawRect)
+            if let page = state.displayedTranslation, !state.isComparingOriginal {
+                cgContext.draw(page, in: imageRect)
             } else {
-                let baseImage = baseCompositedImage ?? previewOriginal
-                if let activeStroke,
-                   let activeMask = cachedActiveStrokeMask,
-                   let activeSource = sourceImage(for: activeStroke, previewOriginal: previewOriginal) {
-                    cgContext.beginTransparencyLayer(in: drawClip, auxiliaryInfo: nil)
-                    cgContext.draw(baseImage, in: fullDrawRect)
-                    MosaicRenderer.applyMaskedSource(activeSource, mask: activeMask, into: cgContext, in: fullDrawRect)
-                    cgContext.endTransparencyLayer()
-                } else {
-                    cgContext.draw(baseImage, in: fullDrawRect)
-                }
-                if let activeStroke, activeStroke.isAnnotation {
-                    // The line being drawn, straight onto the screen in view points.
-                    cgContext.saveGState()
-                    cgContext.translateBy(x: fullDrawRect.minX, y: fullDrawRect.minY)
-                    MosaicRenderer.drawAnnotation(activeStroke, into: cgContext, scale: displayScale)
-                    cgContext.restoreGState()
+                let comparing = state.isComparingOriginal && state.translationID == nil
+                if tiles?.draw(in: cgContext, imageRect: fullDrawRect, clip: drawClip,
+                               active: activeStroke, original: comparing) != true {
+                    // Never display the unredacted source if a mask failed.
+                    cgContext.setFillColor(NSColor.windowBackgroundColor.cgColor)
+                    cgContext.fill(drawClip)
                 }
             }
             cgContext.restoreGState()
@@ -625,6 +645,7 @@ final class CanvasInteractiveView: NSView {
         } else if let selectionRectPixel = activeSelectionRectPixel {
             drawSelectionOverlay(pixelRect: selectionRectPixel, imageRect: imageRect, displayScale: displayScale)
         } else if state.tool == .mosaic || state.tool == .eraser,
+                  state.translationID == nil, sampler == nil,
                   state.busyMessage == nil,
                   !state.isComparingOriginal,
                   !state.isPointerOverFloatingControls,
@@ -825,7 +846,7 @@ final class CanvasInteractiveView: NSView {
     }
 
     private func drawBrushCursor(at center: CGPoint, displayScale: CGFloat) {
-        let diameter = max(6, state.brushDiameterInOriginalPixels * displayScale)
+        let diameter = max(6, brushDiameter(at: displayScale) * displayScale)
         let circleRect = CGRect(
             x: center.x - diameter / 2.0,
             y: center.y - diameter / 2.0,
@@ -914,6 +935,14 @@ final class CanvasInteractiveView: NSView {
         let rect = currentImageRect()
         let displayScale = effectiveDisplayScale()
 
+        if let sampler {
+            if rect.contains(location), rect.width > 0, rect.height > 0 {
+                sampler.sample(x: (location.x - rect.minX) / rect.width,
+                               y: (rect.maxY - location.y) / rect.height)
+            }
+            return
+        }
+
         // While suggestions are shown a click switches a box; nothing is painted.
         if let session = state.suggestions {
             if let hit = suggestion(at: location) {
@@ -934,6 +963,10 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
+        if state.translationID != nil {
+            beginPan(at: location)
+            return
+        }
         if state.tool == .rectangle {
             guard rect.insetBy(dx: -4, dy: -4).contains(location) else { return }
             let rawPixel = viewPointToOriginalPixel(location, imageRect: rect, displayScale: displayScale)
@@ -953,16 +986,16 @@ final class CanvasInteractiveView: NSView {
             let pixel = clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
             activeStroke = MosaicStroke(
                 tool: state.tool,
-                diameter: state.inkWidthInOriginalPixels,
+                diameter: readingScale == nil ? state.inkWidthInOriginalPixels
+                    : state.inkWidth.pixels(forImageWidth: 1000, height: 1000) / displayScale,
                 points: [pixel],
                 color: state.inkColor
             )
-            cachedActiveStrokeMask = nil
             needsDisplay = true
             return
         }
 
-        let brushRadiusView = max(4, (state.brushDiameterInOriginalPixels * displayScale) / 2.0)
+        let brushRadiusView = max(4, (brushDiameter(at: displayScale) * displayScale) / 2.0)
 
         guard rect.insetBy(dx: -brushRadiusView, dy: -brushRadiusView).contains(location) else {
             return
@@ -971,33 +1004,18 @@ final class CanvasInteractiveView: NSView {
         let pixelPoint = viewPointToOriginalPixel(location, imageRect: rect, displayScale: displayScale)
         let stroke = MosaicStroke(
             tool: state.tool,
-            diameter: state.brushDiameterInOriginalPixels,
+            diameter: brushDiameter(at: displayScale),
             points: [pixelPoint],
             effectStyle: state.effectStyle,
             granularity: state.granularity
         )
         activeStroke = stroke
 
-        if let strokeMaskCtx = ensureActiveStrokeMaskContext() {
-            cachedActiveStrokeMask = nil
-            strokeMaskCtx.clear(CGRect(x: 0, y: 0, width: strokeMaskCtx.width, height: strokeMaskCtx.height))
-            MosaicRenderer.drawMaskSegment(
-                from: pixelPoint,
-                to: pixelPoint,
-                diameter: stroke.diameter,
-                into: strokeMaskCtx,
-                scale: state.previewScale
-            )
-            cachedActiveStrokeMask = strokeMaskCtx.makeImage()
-            let dirty = segmentDirtyRect(
-                from: pixelPoint,
-                to: pixelPoint,
-                diameter: stroke.diameter,
-                displayScale: displayScale,
-                imageRect: rect
-            ).union(brushCursorDirtyRect(at: hoverPoint, displayScale: displayScale))
-            setNeedsDisplay(dirty)
-        }
+        let dirty = segmentDirtyRect(
+            from: pixelPoint, to: pixelPoint, diameter: stroke.diameter,
+            displayScale: displayScale, imageRect: rect
+        ).union(brushCursorDirtyRect(at: hoverPoint, displayScale: displayScale))
+        setNeedsDisplay(dirty)
     }
 
     /// Pen and arrow stay inside the visible (cropped) part of the picture.
@@ -1008,44 +1026,6 @@ final class CanvasInteractiveView: NSView {
             x: max(visible.minX, min(visible.maxX, raw.x)),
             y: max(visible.minY, min(visible.maxY, raw.y))
         )
-    }
-
-    private func sourceImage(for stroke: MosaicStroke, previewOriginal: CGImage) -> CGImage? {
-        if stroke.tool == .eraser {
-            return previewOriginal
-        }
-        let spec = stroke.resolvedEffectSpec(
-            fallbackStyle: state.effectStyle,
-            fallbackGranularity: state.granularity
-        )
-        return state.previewEffectImage(for: spec)
-    }
-
-    private func ensureActiveStrokeMaskContext() -> CGContext? {
-        guard let previewOriginal = state.previewOriginalImage else { return nil }
-        if let existing = activeStrokeMaskContext,
-           existing.width == previewOriginal.width,
-           existing.height == previewOriginal.height {
-            return existing
-        }
-        let ctx = MosaicRenderer.makeMaskContext(
-            width: previewOriginal.width,
-            height: previewOriginal.height
-        )
-        activeStrokeMaskContext = ctx
-        return ctx
-    }
-
-    private func ensureBaseCompositedContext() -> CGContext? {
-        guard let previewOriginal = state.previewOriginalImage else { return nil }
-        if let existing = baseCompositedContext,
-           existing.width == previewOriginal.width,
-           existing.height == previewOriginal.height {
-            return existing
-        }
-        let ctx = MosaicRenderer.makeSurfaceContext(drawing: previewOriginal)
-        baseCompositedContext = ctx
-        return ctx
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -1136,18 +1116,6 @@ final class CanvasInteractiveView: NSView {
         stroke.points.append(pixelPoint)
         activeStroke = stroke
 
-        if let strokeMaskCtx = ensureActiveStrokeMaskContext() {
-            cachedActiveStrokeMask = nil
-            MosaicRenderer.drawMaskSegment(
-                from: previousPoint,
-                to: pixelPoint,
-                diameter: stroke.diameter,
-                into: strokeMaskCtx,
-                scale: state.previewScale
-            )
-            cachedActiveStrokeMask = strokeMaskCtx.makeImage()
-        }
-
         let dirty = segmentDirtyRect(
             from: previousPoint,
             to: pixelPoint,
@@ -1183,65 +1151,21 @@ final class CanvasInteractiveView: NSView {
                     effectStyle: state.effectStyle,
                     granularity: state.granularity
                 )
-                if let previewOriginal = state.previewOriginalImage,
-                   let baseCtx = ensureBaseCompositedContext() {
-                    MosaicRenderer.renderStrokes(
-                        [stroke],
-                        onto: baseCtx,
-                        width: previewOriginal.width,
-                        height: previewOriginal.height,
-                        scale: state.previewScale,
-                        original: previewOriginal,
-                        fallbackStyle: state.effectStyle,
-                        fallbackGranularity: state.granularity
-                    ) { spec in
-                        state.previewEffectImage(for: spec)
-                    }
-                    baseCompositedImage = baseCtx.makeImage()
-                }
                 state.commitStroke(stroke)
+                syncStateIfNeeded()
             }
             needsDisplay = true
             return
         }
 
-        if let stroke = activeStroke, stroke.isAnnotation {
-            activeStroke = nil
-            // A click with the arrow tool draws nothing; a click with the pen leaves a dot.
-            let isTinyArrow: Bool = {
-                guard stroke.tool == .arrow, let a = stroke.points.first, let b = stroke.points.last else { return true }
-                return stroke.points.count < 2 || hypot(b.x - a.x, b.y - a.y) < stroke.diameter * 1.5
-            }()
-            if !(stroke.tool == .arrow && isTinyArrow) {
-                if let baseCtx = ensureBaseCompositedContext() {
-                    MosaicRenderer.drawAnnotation(stroke, into: baseCtx, scale: state.previewScale)
-                    baseCompositedImage = baseCtx.makeImage()
-                }
-                state.commitStroke(stroke)
-            }
-            needsDisplay = true
-            return
-        }
-
-        if let stroke = activeStroke {
-            if let mask = cachedActiveStrokeMask,
-               let previewOriginal = state.previewOriginalImage,
-               let activeSource = sourceImage(for: stroke, previewOriginal: previewOriginal),
-               let baseCtx = ensureBaseCompositedContext() {
-                let fullPreviewRect = CGRect(
-                    x: 0,
-                    y: 0,
-                    width: previewOriginal.width,
-                    height: previewOriginal.height
-                )
-                MosaicRenderer.applyMaskedSource(activeSource, mask: mask, into: baseCtx, in: fullPreviewRect)
-                baseCompositedImage = baseCtx.makeImage()
-            }
-            activeStroke = nil
-            cachedActiveStrokeMask = nil
-            state.commitStroke(stroke)
-            needsDisplay = true
-        }
+        guard let stroke = activeStroke else { return }
+        activeStroke = nil
+        needsDisplay = true
+        // A click with the pen is a dot. The arrow needs a direction.
+        if stroke.tool == .arrow, let a = stroke.points.first, let b = stroke.points.last,
+           hypot(b.x - a.x, b.y - a.y) < stroke.diameter * 1.5 { return }
+        state.commitStroke(stroke)
+        syncStateIfNeeded()
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -1300,6 +1224,11 @@ final class CanvasInteractiveView: NSView {
     }
 
     private func applyPanDelta(_ delta: CGSize) {
+        if state.zoomMode == .fit, let readingScale {
+            panOffset = fitOffset
+            state.zoomMode = .custom(readingScale)
+            lastZoomMode = state.zoomMode
+        }
         let rect = currentImageRect()
         let nextOffset = clampedPanOffset(
             CGSize(width: panOffset.width + delta.width, height: panOffset.height + delta.height),
@@ -1333,7 +1262,8 @@ final class CanvasInteractiveView: NSView {
             deltaY: event.scrollingDeltaY,
             hasPreciseDeltas: event.hasPreciseScrollingDeltas,
             isTrackpadGesture: isTrackpadGesture,
-            isCommandPressed: event.modifierFlags.contains(.command)
+            isCommandPressed: event.modifierFlags.contains(.command),
+            reading: readingScale != nil
         )
 
         switch action {
@@ -1347,6 +1277,10 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, state.translationID != nil {
+            state.endTranslationPreview()
+            return
+        }
         if state.busyMessage != nil, event.keyCode == 53 { // Escape stops recognising pages
             state.cancelBusyWork()
             return
@@ -1391,6 +1325,18 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
+        if state.hasImage, !state.isEditingTextInput, readingScale != nil,
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            let step = max(44, openViewportSize.height - 40)
+            let height = currentImageRect().height
+            switch event.keyCode {
+            case 115: applyPanDelta(CGSize(width: 0, height: -height)); return // Home
+            case 119: applyPanDelta(CGSize(width: 0, height: height)); return // End
+            case 116: applyPanDelta(CGSize(width: 0, height: -step)); return // Page Up
+            case 121: applyPanDelta(CGSize(width: 0, height: step)); return // Page Down
+            default: break
+            }
+        }
         if state.hasImage,
            let delta = CanvasNavigationMath.arrowPanDelta(
                keyCode: event.keyCode,

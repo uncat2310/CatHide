@@ -10,11 +10,20 @@ public final class MosaicDocumentState {
     public static let maxBrushSize: CGFloat = 120
     private static let stripExifStorageKey = "catHide.stripExifOnExport"
 
-    public var originalImage: CGImage?
-    public var previewOriginalImage: CGImage?
-    public var previewMosaicImage: CGImage?
-    public var previewEffectImages: [MosaicEffectSpec: CGImage] = [:]
-    public var previewScale: CGFloat = 1.0
+    public var originalImage: CGImage? { didSet { endTranslationPreview() } }
+    // Small previews for clients requesting one. The canvas itself works
+    // directly with visible original pixels and never builds a page-wide effect.
+    private var preview: (image: CGImage, scale: CGFloat)? {
+        guard let originalImage else { return nil }
+        if let cached = currentEntry?.preview { return cached }
+        let pair = MosaicRenderer.makePreviewImage(from: originalImage)
+        if let id = currentItem?.id { preparedImageCache[id]?.preview = pair }
+        return pair
+    }
+    public var previewOriginalImage: CGImage? { preview?.image }
+    public var previewScale: CGFloat { preview?.scale ?? 1 }
+    public var previewMosaicImage: CGImage? { previewEffectImage(for: currentEffectSpec) }
+    public var previewEffectImages: [MosaicEffectSpec: CGImage] { currentEntry?.effects ?? [:] }
     public var sourceURL: URL?
     public var fileName: String = "猫猫藏藏"
     public var isRenamingTitle: Bool = false
@@ -46,7 +55,7 @@ public final class MosaicDocumentState {
     public var effectStyle: MosaicEffectStyle = .blur
     public var cropRect: NormalizedCropRect = .full
     public var rotationQuarterTurns: Int = 0
-    public var isCropping: Bool = false
+    public var isCropping: Bool = false { didSet { if isCropping { endTranslationPreview() } } }
     public var draftCropRect: NormalizedCropRect = .full
     public var cropAspectPreset: CropAspectPreset = .free
     public var isComparingOriginal: Bool = false
@@ -58,7 +67,43 @@ public final class MosaicDocumentState {
     public var strokes: [MosaicStroke] = []
     public var redoStack: [MosaicStroke] = []
     public var zoomMode: ZoomMode = .fit
-    public var maskRevision: Int = 0
+    public var maskRevision: Int = 0 {
+        didSet { endTranslationPreview() }
+    }
+
+    /// A preview belongs to one rendered page only. A stale async response must
+    /// never replace an edit or become the export of a different page.
+    public private(set) var translationID: UUID?
+    public private(set) var translatedPage: CGImage?
+    private var translationDraft: CGImage?
+    public var displayedTranslation: CGImage? { translatedPage ?? translationDraft }
+
+    public func updateTranslationDraft(_ image: CGImage?, id: UUID) {
+        guard translationID == id, translatedPage == nil else { return }
+        translationDraft = image
+    }
+
+    public func beginTranslationPreview() -> UUID {
+        let id = UUID()
+        translationDraft = nil
+        translatedPage = nil
+        translationID = id
+        return id
+    }
+
+    public func updateTranslationPreview(_ image: CGImage?, id: UUID) {
+        guard translationID == id else { return }
+        translationDraft = nil
+        translatedPage = image
+    }
+
+    public func endTranslationPreview() {
+        guard translationID != nil else { return }
+        translationID = nil
+        translationDraft = nil
+        translatedPage = nil
+        isComparingOriginal = false
+    }
 
     public var toastMessage: String?
     public var errorMessage: String?
@@ -90,10 +135,21 @@ public final class MosaicDocumentState {
 
     private struct PreparedImageEntry: Sendable {
         let original: CGImage
-        let previewOriginal: CGImage
-        let previewScale: CGFloat
-        var previewEffects: [MosaicEffectSpec: CGImage]
         let rotationQuarterTurns: Int
+        var preview: (image: CGImage, scale: CGFloat)?
+        var effects: [MosaicEffectSpec: CGImage] = [:]
+
+        var byteCount: Int {
+            let base = original.bytesPerRow * original.height
+            let extra = preview.map { $0.image === original ? 0 : $0.image.bytesPerRow * $0.image.height } ?? 0
+            return effects.values.reduce(base + extra) { $0 + $1.bytesPerRow * $1.height }
+        }
+    }
+
+    private var currentEntry: PreparedImageEntry? {
+        guard let id = currentItem?.id, let entry = preparedImageCache[id],
+              entry.original === originalImage else { return nil }
+        return entry
     }
 
     private struct CropBackup {
@@ -112,10 +168,8 @@ public final class MosaicDocumentState {
     @ObservationIgnored
     private var preparedImageCache: [UUID: PreparedImageEntry] = [:]
     @ObservationIgnored
-    private var preparedImageOrder: [UUID] = []
-    @ObservationIgnored
     private var cropBackup: CropBackup?
-    private let maxCachedPreparedImages = 12
+    private let preparedImageBudget = 128 << 20
 
     public init() {
         self.stripExifOnExport = UserDefaults.standard.object(forKey: Self.stripExifStorageKey) as? Bool ?? true
@@ -302,7 +356,7 @@ public final class MosaicDocumentState {
     private func makeQueueItems(from urls: [URL]) -> [MosaicQueueItem]? {
         let fileURLs = MosaicRenderer.collectImageURLs(from: urls)
         guard !fileURLs.isEmpty else {
-            errorMessage = "所选内容中没有找到图片或 PDF 文件。"
+            errorMessage = "未找到图片或 PDF"
             return nil
         }
         var items: [MosaicQueueItem] = []
@@ -348,10 +402,13 @@ public final class MosaicDocumentState {
             loadQueue(items)
             return
         }
+        // A Finder open, paste or a new capture can arrive during an unfinished crop.
+        // Restore its backup before changing the current index.
+        if isCropping { cancelCrop() }
+        suggestions = nil
         syncCurrentQueueItem(resetExportedIfChanged: false)
         let firstInsertedIndex = queue.count
         queue.append(contentsOf: items)
-        DetectionService.shared.warmUp()
         currentIndex = firstInsertedIndex
         activateItem(at: firstInsertedIndex)
         startThumbnailGeneration()
@@ -371,7 +428,6 @@ public final class MosaicDocumentState {
         queue = items
         currentIndex = 0
         activateItem(at: 0)
-        DetectionService.shared.warmUp()
         startThumbnailGeneration()
         startImagePreloading(around: 0)
         if items.count > 1 {
@@ -406,13 +462,7 @@ public final class MosaicDocumentState {
         )
         queue = [item]
         currentIndex = 0
-        DetectionService.shared.warmUp()
-        let spec = MosaicEffectSpec(style: item.effectStyle, granularity: item.granularity)
-        let entry = Self.makePreparedEntry(
-            from: cgImage,
-            specs: [spec],
-            rotationQuarterTurns: item.rotationQuarterTurns
-        )
+        let entry = PreparedImageEntry(original: cgImage, rotationQuarterTurns: item.rotationQuarterTurns)
         cachePreparedEntry(entry, for: item.id)
         applyPreparedEntry(entry, item: item)
     }
@@ -426,7 +476,8 @@ public final class MosaicDocumentState {
 
     /// A screenshot sent to the editor: added after the current list instead of replacing it.
     /// `strokes` are marks made in the capture window; they stay editable here.
-    public func openCapturedImage(_ image: CGImage, fileName: String, strokes: [MosaicStroke] = []) {
+    public func openCapturedImage(_ image: CGImage, fileName: String, strokes: [MosaicStroke] = [],
+                                  isScrollCapture: Bool = false) {
         let item = MosaicQueueItem(
             sourceURL: nil,
             fileName: fileName,
@@ -434,7 +485,8 @@ public final class MosaicDocumentState {
             granularity: granularity,
             effectStyle: effectStyle,
             inMemoryImage: image,
-            thumbnail: MosaicRenderer.makeThumbnail(from: image)
+            thumbnail: MosaicRenderer.makeThumbnail(from: image),
+            isScrollCapture: isScrollCapture
         )
         if hasImage {
             appendQueueItems([item])
@@ -479,6 +531,7 @@ public final class MosaicDocumentState {
 
     public func selectItem(at index: Int) {
         guard queue.indices.contains(index), index != currentIndex else { return }
+        if isCropping { cancelCrop() }
         suggestions = nil
         syncCurrentQueueItem(resetExportedIfChanged: false)
         currentIndex = index
@@ -506,7 +559,6 @@ public final class MosaicDocumentState {
         let removed = queue[index]
         if suggestions?.itemID == removed.id { suggestions = nil }
         preparedImageCache.removeValue(forKey: removed.id)
-        preparedImageOrder.removeAll { $0 == removed.id }
 
         if index == currentIndex {
             syncCurrentQueueItem(resetExportedIfChanged: false)
@@ -542,56 +594,27 @@ public final class MosaicDocumentState {
         return nil
     }
 
-    private static func requiredSpecs(for item: MosaicQueueItem) -> Set<MosaicEffectSpec> {
-        var specs: Set<MosaicEffectSpec> = [
-            MosaicEffectSpec(style: item.effectStyle, granularity: item.granularity)
-        ]
-        for stroke in item.strokes where stroke.tool != .eraser {
-            specs.insert(
-                stroke.resolvedEffectSpec(
-                    fallbackStyle: item.effectStyle,
-                    fallbackGranularity: item.granularity
-                )
-            )
-        }
-        return specs
-    }
-
     private func activateItem(at index: Int) {
         guard queue.indices.contains(index) else { return }
         let item = queue[index]
-        let neededSpecs = Self.requiredSpecs(for: item)
         do {
             let entry: PreparedImageEntry
-            if var cached = preparedImageCache[item.id], cached.rotationQuarterTurns == item.rotationQuarterTurns {
-                for spec in neededSpecs where cached.previewEffects[spec] == nil {
-                    if let rendered = Self.makePreviewEffect(
-                        original: cached.original,
-                        previewOriginal: cached.previewOriginal,
-                        previewScale: cached.previewScale,
-                        granularity: spec.granularity,
-                        style: spec.style
-                    ) {
-                        cached.previewEffects[spec] = rendered
-                    }
-                }
-                cachePreparedEntry(cached, for: item.id)
+            if let cached = preparedImageCache[item.id], cached.rotationQuarterTurns == item.rotationQuarterTurns {
                 entry = cached
             } else {
-                let rawImage = try Self.loadSourceImage(for: item)
-                let cgImage = MosaicRenderer.rotateImage(rawImage, quarterTurns: item.rotationQuarterTurns)
-                let built = Self.makePreparedEntry(
-                    from: cgImage,
-                    specs: neededSpecs,
-                    rotationQuarterTurns: item.rotationQuarterTurns
-                )
-                cachePreparedEntry(built, for: item.id)
-                entry = built
+                entry = try Self.prepare(item)
             }
+            cachePreparedEntry(entry, for: item.id)
             applyPreparedEntry(entry, item: item)
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    nonisolated private static func prepare(_ item: MosaicQueueItem) throws -> PreparedImageEntry {
+        let raw = try loadSourceImage(for: item)
+        return PreparedImageEntry(original: MosaicRenderer.rotateImage(raw, quarterTurns: item.rotationQuarterTurns),
+                                  rotationQuarterTurns: item.rotationQuarterTurns)
     }
 
     /// The item's pixels before rotation: the decoded image, or the PDF page rendered now.
@@ -611,143 +634,47 @@ public final class MosaicDocumentState {
         throw MosaicRenderError.invalidImageFile
     }
 
-    /// PDF pages are kept rendered only next to the shown page; images keep the larger cache.
-    private func isKeptRendered(_ index: Int) -> Bool {
-        guard queue.indices.contains(index) else { return false }
-        return queue[index].pdfPage == nil || abs(index - currentIndex) <= 1
-    }
-
-    nonisolated private static func makePreparedEntry(
-        from cgImage: CGImage,
-        specs: Set<MosaicEffectSpec>,
-        rotationQuarterTurns: Int
-    ) -> PreparedImageEntry {
-        let preview = MosaicRenderer.makePreviewImage(from: cgImage)
-        var effects: [MosaicEffectSpec: CGImage] = [:]
-        for spec in specs {
-            if let effect = makePreviewEffect(
-                original: cgImage,
-                previewOriginal: preview.image,
-                previewScale: preview.scale,
-                granularity: spec.granularity,
-                style: spec.style
-            ) {
-                effects[spec] = effect
-            }
-        }
-        return PreparedImageEntry(
-            original: cgImage,
-            previewOriginal: preview.image,
-            previewScale: preview.scale,
-            previewEffects: effects,
-            rotationQuarterTurns: rotationQuarterTurns
-        )
-    }
-
-    nonisolated private static func makePreviewEffect(
-        original: CGImage,
-        previewOriginal: CGImage,
-        previewScale: CGFloat,
-        granularity: MosaicGranularity,
-        style: MosaicEffectStyle
-    ) -> CGImage? {
-        MosaicRenderer.makeEffectImage(
-            from: previewOriginal,
-            style: style,
-            granularity: granularity,
-            originalWidth: original.width,
-            originalHeight: original.height,
-            previewScale: previewScale
-        )
+    private func neighbors(of index: Int) -> [MosaicQueueItem] {
+        [index + 1, index - 1].compactMap { queue.indices.contains($0) ? queue[$0] : nil }
     }
 
     private func startImagePreloading(around centerIndex: Int) {
         preloadTask?.cancel()
-        guard queue.count > 1 else { return }
-
-        var candidateIndices: [Int] = []
-        let maxRadius = queue.count - 1
-        for offset in 1...maxRadius {
-            let right = centerIndex + offset
-            if right < queue.count {
-                candidateIndices.append(right)
-            }
-            let left = centerIndex - offset
-            if left >= 0 {
-                candidateIndices.append(left)
-            }
-        }
-
-        let candidates = candidateIndices
-            .filter { isKeptRendered($0) }
-            .map { queue[$0] }
-            .filter { preparedImageCache[$0.id] == nil }
-            .prefix(max(0, maxCachedPreparedImages - 1))
-            .map { ($0, Self.requiredSpecs(for: $0), $0.rotationQuarterTurns) }
-
-        guard !candidates.isEmpty else { return }
-
+        let candidates = neighbors(of: centerIndex).filter { preparedImageCache[$0.id] == nil }
+        guard !candidates.isEmpty, (currentEntry?.byteCount ?? 0) < preparedImageBudget else { return }
         preloadTask = Task { @MainActor [weak self] in
-            for (item, specs, turns) in candidates {
-                if Task.isCancelled { return }
-                let itemID = item.id
-                let entry: PreparedImageEntry? = await Task.detached(priority: .utility) {
-                    guard let rawImage = try? Self.loadSourceImage(for: item) else { return nil }
-                    let oriented = MosaicRenderer.rotateImage(rawImage, quarterTurns: turns)
-                    return Self.makePreparedEntry(
-                        from: oriented,
-                        specs: specs,
-                        rotationQuarterTurns: turns
-                    )
-                }.value
-
-                if Task.isCancelled { return }
-                guard let self,
-                      let idx = self.queue.firstIndex(where: { $0.id == itemID }),
-                      self.isKeptRendered(idx),
-                      self.preparedImageCache[itemID] == nil,
-                      let entry else { continue }
-                self.cachePreparedEntry(entry, for: itemID)
+            for item in candidates {
+                guard !Task.isCancelled else { return }
+                let entry = await Task.detached(priority: .utility) { try? Self.prepare(item) }.value
+                guard !Task.isCancelled, let self, self.currentIndex == centerIndex,
+                      self.preparedImageCache[item.id] == nil, let entry else { continue }
+                self.cachePreparedEntry(entry, for: item.id)
             }
         }
     }
 
+    /// Keep only adjacent decoded images that fit beside the current one.
+    /// An unusually long document can use the entire budget by itself.
     private func cachePreparedEntry(_ entry: PreparedImageEntry, for id: UUID) {
         preparedImageCache[id] = entry
-        if let existingIndex = preparedImageOrder.firstIndex(of: id) {
-            preparedImageOrder.remove(at: existingIndex)
-        }
-        preparedImageOrder.append(id)
-
-        let activeID = queue.indices.contains(currentIndex) ? queue[currentIndex].id : nil
-        // Free PDF pages that are no longer next to the shown one.
-        let far = Set(queue.indices.filter { !isKeptRendered($0) }.map { queue[$0].id })
-        if !far.isEmpty {
-            preparedImageOrder.removeAll { far.contains($0) && $0 != activeID }
-            for key in preparedImageCache.keys where far.contains(key) && key != activeID {
-                preparedImageCache.removeValue(forKey: key)
+        guard let activeID = currentItem?.id else { return }
+        var budget = preparedImageBudget - (preparedImageCache[activeID]?.byteCount ?? 0)
+        var keep: Set<UUID> = [activeID]
+        for item in neighbors(of: currentIndex) {
+            if let adjacent = preparedImageCache[item.id], adjacent.byteCount <= budget {
+                budget -= adjacent.byteCount
+                keep.insert(item.id)
             }
         }
-        while preparedImageOrder.count > maxCachedPreparedImages {
-            if let evictIndex = preparedImageOrder.firstIndex(where: { $0 != activeID }) {
-                let evictedID = preparedImageOrder.remove(at: evictIndex)
-                preparedImageCache.removeValue(forKey: evictedID)
-            } else {
-                break
-            }
-        }
+        preparedImageCache = preparedImageCache.filter { keep.contains($0.key) }
     }
 
     private func clearPreparedImageCache() {
         preparedImageCache.removeAll()
-        preparedImageOrder.removeAll()
     }
 
     private func applyPreparedEntry(_ entry: PreparedImageEntry, item: MosaicQueueItem) {
         self.originalImage = entry.original
-        self.previewOriginalImage = entry.previewOriginal
-        self.previewEffectImages = entry.previewEffects
-        self.previewScale = entry.previewScale
         self.sourceURL = item.sourceURL
         self.fileName = item.fileName
         self.isRenamingTitle = false
@@ -756,7 +683,6 @@ public final class MosaicDocumentState {
         self.isFilmstripExpandedWhileZoomed = false
         self.granularity = item.granularity
         self.effectStyle = item.effectStyle
-        self.previewMosaicImage = entry.previewEffects[MosaicEffectSpec(style: item.effectStyle, granularity: item.granularity)]
         self.cropRect = item.cropRect
         self.rotationQuarterTurns = item.rotationQuarterTurns
         self.draftCropRect = item.cropRect
@@ -787,7 +713,7 @@ public final class MosaicDocumentState {
         ]) as? [URL], !urls.isEmpty {
             let imageURLs = MosaicRenderer.collectImageURLs(from: urls)
             if !imageURLs.isEmpty {
-                loadImages(from: imageURLs)
+                appendImages(from: imageURLs)
                 if imageURLs.count == 1 {
                     showToast("已导入粘贴的图片")
                 }
@@ -805,7 +731,7 @@ public final class MosaicDocumentState {
             if let data = pasteboard.data(forType: type),
                let cgImage = MosaicRenderer.loadOrientedImage(from: data) {
                 let name = MosaicRenderer.resolvedImageFileName(suggestedName: nil, preferredExtension: ext)
-                loadImage(cgImage, fileName: name)
+                openCapturedImage(cgImage, fileName: name)
                 showToast("已粘贴剪贴板图片")
                 return true
             }
@@ -814,12 +740,12 @@ public final class MosaicDocumentState {
         if let nsImage = NSImage(pasteboard: pasteboard),
            let cgImage = MosaicRenderer.normalizeImage(nsImage) {
             let name = MosaicRenderer.resolvedImageFileName(suggestedName: nil, preferredExtension: "png")
-            loadImage(cgImage, fileName: name)
+            openCapturedImage(cgImage, fileName: name)
             showToast("已粘贴剪贴板图片")
             return true
         }
 
-        showToast("剪贴板中没有可用图片")
+        showToast("剪贴板中没有图片")
         return false
     }
 
@@ -880,7 +806,7 @@ public final class MosaicDocumentState {
             rotationQuarterTurns: rotationQuarterTurns
         )
         applyEditState(strokes: [], redoStack: [], cropRect: .full, rotationQuarterTurns: 0)
-        showToast("已复原到原图，按撤销可找回")
+        showToast("已恢复原图，可撤销")
     }
 
     /// Kept for the menu item and its shortcut.
@@ -909,7 +835,7 @@ public final class MosaicDocumentState {
             // The picture is stored turned; prepare it again the right way round.
             preparedImageCache.removeValue(forKey: queue[currentIndex].id)
             activateItem(at: currentIndex)
-            if let preview = previewOriginalImage {
+            if let preview = originalImage {
                 queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: preview)
             }
         }
@@ -930,10 +856,6 @@ public final class MosaicDocumentState {
         cancelBusyRequested = true
         busyMessage = nil
         originalImage = nil
-        previewOriginalImage = nil
-        previewMosaicImage = nil
-        previewEffectImages.removeAll()
-        previewScale = 1.0
         sourceURL = nil
         fileName = "猫猫藏藏"
         isRenamingTitle = false
@@ -960,7 +882,6 @@ public final class MosaicDocumentState {
         guard granularity != newGranularity else { return }
         granularity = newGranularity
         syncCurrentQueueItem(resetExportedIfChanged: false)
-        previewMosaicImage = previewEffectImage(for: currentEffectSpec)
         if suggestions != nil { maskRevision += 1 }
     }
 
@@ -968,36 +889,20 @@ public final class MosaicDocumentState {
         guard effectStyle != newStyle else { return }
         effectStyle = newStyle
         syncCurrentQueueItem(resetExportedIfChanged: false)
-        previewMosaicImage = previewEffectImage(for: currentEffectSpec)
         if suggestions != nil { maskRevision += 1 }
     }
 
     @discardableResult
     public func previewEffectImage(for spec: MosaicEffectSpec) -> CGImage? {
-        if let existing = previewEffectImages[spec] {
-            return existing
-        }
-        guard let originalImage, let previewOriginalImage else { return nil }
-        guard let generated = Self.makePreviewEffect(
-            original: originalImage,
-            previewOriginal: previewOriginalImage,
-            previewScale: previewScale,
-            granularity: spec.granularity,
-            style: spec.style
-        ) else {
-            return nil
-        }
-        previewEffectImages[spec] = generated
-        if queue.indices.contains(currentIndex) {
-            let itemID = queue[currentIndex].id
-            let updated = PreparedImageEntry(
-                original: originalImage,
-                previewOriginal: previewOriginalImage,
-                previewScale: previewScale,
-                previewEffects: previewEffectImages,
-                rotationQuarterTurns: rotationQuarterTurns
-            )
-            cachePreparedEntry(updated, for: itemID)
+        if let existing = previewEffectImages[spec] { return existing }
+        guard let originalImage, let preview,
+              let generated = MosaicRenderer.makeEffectImage(
+                from: preview.image, style: spec.style, granularity: spec.granularity,
+                originalWidth: originalImage.width, originalHeight: originalImage.height, previewScale: preview.scale
+              ) else { return nil }
+        if let id = currentItem?.id, var entry = currentEntry {
+            entry.effects[spec] = generated
+            cachePreparedEntry(entry, for: id)
         }
         return generated
     }
@@ -1073,28 +978,15 @@ public final class MosaicDocumentState {
         rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
 
         let rotatedOriginal = MosaicRenderer.rotateImage(originalImage, quarterTurns: 1)
-        var specs: Set<MosaicEffectSpec> = [currentEffectSpec]
-        for stroke in strokes where stroke.tool != .eraser {
-            specs.insert(stroke.resolvedEffectSpec(fallbackStyle: effectStyle, fallbackGranularity: granularity))
-        }
-        let entry = Self.makePreparedEntry(
-            from: rotatedOriginal,
-            specs: specs,
-            rotationQuarterTurns: rotationQuarterTurns
-        )
-
+        let entry = PreparedImageEntry(original: rotatedOriginal, rotationQuarterTurns: rotationQuarterTurns)
         self.originalImage = entry.original
-        self.previewOriginalImage = entry.previewOriginal
-        self.previewEffectImages = entry.previewEffects
-        self.previewMosaicImage = entry.previewEffects[currentEffectSpec]
-        self.previewScale = entry.previewScale
         self.maskRevision += 1
         self.zoomMode = .fit
 
         if queue.indices.contains(currentIndex) {
             let itemID = queue[currentIndex].id
             cachePreparedEntry(entry, for: itemID)
-            queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: entry.previewOriginal)
+            queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: entry.original)
             syncCurrentQueueItem()
         }
     }
@@ -1127,7 +1019,7 @@ public final class MosaicDocumentState {
                 if rotationChanged {
                     preparedImageCache.removeValue(forKey: queue[currentIndex].id)
                     activateItem(at: currentIndex)
-                    if let currentOrig = self.previewOriginalImage {
+                    if let currentOrig = self.originalImage {
                         queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: currentOrig)
                     }
                 }
@@ -1180,7 +1072,15 @@ public final class MosaicDocumentState {
         zoomMode = .custom(1.0)
     }
 
+    /// A pending privacy selection or streamed translation is for review only.
+    public var canShareCurrentPage: Bool {
+        hasImage && !isCropping && suggestions == nil && busyMessage == nil
+            && (translationID == nil || translatedPage != nil)
+    }
+
     public func renderFinalImage() -> CGImage? {
+        guard suggestions == nil else { return nil }
+        if translationID != nil { return translatedPage }
         guard let originalImage else { return nil }
         return MosaicRenderer.renderFinalImage(
             original: originalImage,
@@ -1197,12 +1097,7 @@ public final class MosaicDocumentState {
               let pngData = MosaicRenderer.encodeImage(rendered, format: .png, stripMetadata: true) else {
             return false
         }
-        let nsImage = NSImage(cgImage: rendered, size: NSSize(width: rendered.width, height: rendered.height))
-        pasteboard.clearContents()
-        pasteboard.setData(pngData, forType: .png)
-        if let tiffData = nsImage.tiffRepresentation {
-            pasteboard.setData(tiffData, forType: .tiff)
-        }
+        guard ImageClipboard.write(pngData, to: pasteboard) else { return false }
         showToast("已复制到剪贴板")
         return true
     }
@@ -1247,7 +1142,7 @@ public final class MosaicDocumentState {
         }
         if let next {
             selectItem(at: next)
-            showToast("\(done)，已切换至下一项 (\(next + 1)/\(queue.count))")
+            showToast("\(done) · 下一项 (\(next + 1)/\(queue.count))")
         } else {
             showToast("\(done)（本批已全部完成）")
         }
@@ -1301,7 +1196,7 @@ public final class MosaicDocumentState {
         syncCurrentQueueItem(resetExportedIfChanged: false)
         let editedIndices = queue.indices.filter { queue[$0].hasEdits }
         guard !editedIndices.isEmpty else {
-            showToast("当前没有已打码或编辑过的图片")
+            showToast("暂无已编辑的图片")
             return 0
         }
 
@@ -1435,7 +1330,7 @@ public final class MosaicDocumentState {
                 : cropRect.pixelRect(width: image.width, height: image.height)
             let list = found.filter { $0.rect.intersects(visible) }
             if list.isEmpty {
-                showToast("没有找到手机号、地址、证件号等敏感信息")
+                showToast("未发现敏感信息")
             } else {
                 suggestions = SuggestionSession(itemID: itemID, list: list, off: [], wholeDocument: true)
                 maskRevision += 1
@@ -1487,7 +1382,7 @@ public final class MosaicDocumentState {
             ? currentDocumentIndices.filter { $0 != currentIndex }.map { queue[$0] }
             : []
         guard !others.isEmpty else {
-            if !add.isEmpty { showToast("已打码 \(add.count) 处，撤销一次即可全部还原") }
+            if !add.isEmpty { showToast("已打码 \(add.count) 处，可撤销") }
             return
         }
 
@@ -1526,7 +1421,7 @@ public final class MosaicDocumentState {
         busyMessage = nil
         let stopped = cancelBusyRequested ? "已停止（识别了 \(done)/\(others.count) 页），" : ""
         cancelBusyRequested = false
-        showToast(total > 0 ? "\(stopped)在 \(pagesWithMasks) 页中打码 \(total) 处，可以逐页检查" : "\(stopped)其余页面没有找到敏感信息")
+        showToast(total > 0 ? "\(stopped)在 \(pagesWithMasks) 页中打码 \(total) 处，请核对" : "\(stopped)其余页面未发现敏感信息")
     }
 
     public func showToast(_ message: String) {

@@ -40,10 +40,13 @@ final class ScreenshotController {
 
     private var session: CaptureSession?
     private var isStarting = false
+    private var saving = false
+    var isBusy: Bool { isStarting || session != nil || saving }
     /// The app that was in front before the capture; it gets focus back so ⌘V works right away.
     private var previousApp: NSRunningApplication?
 
     func installShortcut() {
+        KeyboardShortcuts.onKeyDown(for:.translateSelection) { translateSelection() }
         KeyboardShortcuts.onKeyDown(for: .screenshot) { [weak self] in
             self?.start()
         }
@@ -75,7 +78,7 @@ final class ScreenshotController {
             } catch ScreenCaptureError.noPermission {
                 self.askForPermission()
             } catch {
-                self.showAlert(error.localizedDescription, info: "请稍后再试。如果一直失败，可以在系统设置里关掉再重新打开猫猫藏藏的「屏幕录制」权限。")
+                self.showAlert(error.localizedDescription, info: "请重试。若仍失败，请检查屏幕录制权限。")
             }
         }
     }
@@ -88,6 +91,16 @@ final class ScreenshotController {
             return
         }
         switch action {
+        case .spanning:
+            previousApp = nil
+            showTool("跨屏截图",content:SpanningPreview(image:image,scale:scale))
+        case .feature(let feature, let region):
+            returnFocus()
+            switch feature {
+            case .record: Recorder.shared.toggle(region)
+            case .scroll: ScrollCapture.shared.start(region)
+            default: feature.open(image,scale:scale,at:region.global)
+            }
         case .copy:
             ScreenshotOutput.copy(image, scale: scale)
             returnFocus()
@@ -120,7 +133,9 @@ final class ScreenshotController {
         }
     }
 
-    private func save(_ image: CGImage, scale: CGFloat) {
+    func save(_ image: CGImage, scale: CGFloat) {
+        saving = true
+        defer { saving = false }
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
@@ -158,7 +173,7 @@ final class ScreenshotController {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "截图需要「屏幕录制」权限"
-        alert.informativeText = "请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」里打开「猫猫藏藏」。打开后需要退出并重新打开猫猫藏藏才会生效。\n\n截图只保存在本机剪贴板或你选择的位置，不会上传。"
+        alert.informativeText = "在系统设置中允许猫猫藏藏录制屏幕，然后重新打开应用。"
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "稍后")
         if alert.runModal() == .alertFirstButtonReturn {
@@ -200,8 +215,10 @@ struct MenuBarLabel: View {
 
 /// 截图 · 打开猫猫藏藏 · 设置… · 退出
 struct MenuBarMenu: View {
+    @ObservedObject private var updates = VersionReminder.shared
+    @ObservedObject var recorder = Recorder.shared
     var body: some View {
-        Button("截图") {
+        Button("截图 / 录屏") {
             // Let the menu close before the screen is frozen.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 ScreenshotController.shared.start()
@@ -209,6 +226,7 @@ struct MenuBarMenu: View {
         }
         .globalKeyboardShortcut(.screenshot)
 
+        if recorder.active { Button("结束录屏") { recorder.stop() } }
         Button("打开猫猫藏藏") {
             AppDelegate.showMainWindow()
         }
@@ -219,6 +237,9 @@ struct MenuBarMenu: View {
 
         Divider()
 
+        if let release = updates.available {
+            Button("新版本 " + release.version + "…") { updates.show(release) }
+        }
         Button("退出猫猫藏藏") {
             NSApp.terminate(nil)
         }

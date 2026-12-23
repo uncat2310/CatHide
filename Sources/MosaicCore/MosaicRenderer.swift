@@ -12,9 +12,9 @@ public enum MosaicRenderError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidImageFile:
-            "无法读取该图片文件，请确认文件未损坏且为常见图片格式。"
+            "无法读取图片，请检查文件格式或文件是否损坏。"
         case .failedToEncodeImage:
-            "无法导出处理后的图片。"
+            "无法导出图片。"
         }
     }
 }
@@ -54,7 +54,7 @@ public enum MosaicRenderer {
         return space
     }
 
-    private static func makeRGBAContext(width: Int, height: Int, space: CGColorSpace? = nil) -> CGContext? {
+    static func makeRGBAContext(width: Int, height: Int, space: CGColorSpace? = nil) -> CGContext? {
         guard width > 0, height > 0 else { return nil }
         let wanted = space ?? srgbColorSpace
         let info = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -142,7 +142,7 @@ public enum MosaicRenderer {
         return (scaled, CGFloat(targetWidth) / CGFloat(image.width))
     }
 
-    public static func makeMosaicImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
+    public static func makeMosaicImage(from image: CGImage, blockSize: CGFloat, origin: CGPoint = .zero) -> CGImage? {
         let ciImage = CIImage(cgImage: image)
         let extent = ciImage.extent
         guard !extent.isEmpty else { return nil }
@@ -152,7 +152,7 @@ public enum MosaicRenderer {
         }
         filter.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
         filter.setValue(max(2.0, blockSize), forKey: kCIInputScaleKey)
-        filter.setValue(CIVector(x: 0, y: 0), forKey: kCIInputCenterKey)
+        filter.setValue(CIVector(x: -origin.x, y: -origin.y), forKey: kCIInputCenterKey)
 
         guard let output = filter.outputImage?.cropped(to: extent) else {
             return nil
@@ -411,6 +411,7 @@ public enum MosaicRenderer {
         case effect(MosaicEffectSpec)
     }
 
+    @discardableResult
     public static func renderStrokes(
         _ strokes: [MosaicStroke],
         onto context: CGContext,
@@ -420,20 +421,22 @@ public enum MosaicRenderer {
         original: CGImage,
         fallbackStyle: MosaicEffectStyle,
         fallbackGranularity: MosaicGranularity,
+        origin: CGPoint = .zero,
         effectImageProvider: (MosaicEffectSpec) -> CGImage?
-    ) {
+    ) -> Bool {
         let annotations = strokes.filter(\.isAnnotation)
         let strokes = strokes.filter { !$0.isAnnotation }
         // Ink always sits on top of the masking, in the order it was drawn.
         defer {
+            context.saveGState()
+            context.translateBy(x: -origin.x, y: -origin.y)
             for stroke in annotations {
                 drawAnnotation(stroke, into: context, scale: scale)
             }
+            context.restoreGState()
         }
-        guard !strokes.isEmpty,
-              let runMaskContext = makeMaskContext(width: width, height: height) else {
-            return
-        }
+        guard !strokes.isEmpty else { return true }
+        guard let runMaskContext = makeMaskContext(width: width, height: height) else { return false }
 
         let fullRect = CGRect(x: 0, y: 0, width: width, height: height)
 
@@ -458,26 +461,24 @@ public enum MosaicRenderer {
             }
 
             runMaskContext.clear(fullRect)
+            runMaskContext.saveGState()
+            runMaskContext.translateBy(x: -origin.x, y: -origin.y)
             for strokeIndex in index..<runEnd {
                 drawMaskStroke(strokes[strokeIndex], into: runMaskContext, scale: scale)
             }
 
-            if let maskImage = runMaskContext.makeImage() {
-                let sourceImage: CGImage?
-                switch key {
-                case .original:
-                    sourceImage = original
-                case .effect(let spec):
-                    sourceImage = effectImageProvider(spec)
-                }
-
-                if let sourceImage {
-                    applyMaskedSource(sourceImage, mask: maskImage, into: context, in: fullRect)
-                }
+            runMaskContext.restoreGState()
+            guard let maskImage = runMaskContext.makeImage() else { return false }
+            let sourceImage: CGImage?
+            switch key {
+            case .original: sourceImage = original
+            case .effect(let spec): sourceImage = effectImageProvider(spec)
             }
-
+            guard let sourceImage else { return false }
+            applyMaskedSource(sourceImage, mask: maskImage, into: context, in: fullRect)
             index = runEnd
         }
+        return true
     }
 
     // MARK: - Ink (pen and arrow)
@@ -569,48 +570,9 @@ public enum MosaicRenderer {
         style: MosaicEffectStyle = .mosaic,
         cropRect: NormalizedCropRect = .full
     ) -> CGImage? {
-        let maskedImage: CGImage
-        if strokes.isEmpty {
-            maskedImage = original
-        } else {
-            guard let surfaceContext = makeSurfaceContext(drawing: original) else {
-                return nil
-            }
-
-            var effectCache: [MosaicEffectSpec: CGImage] = [:]
-            renderStrokes(
-                strokes,
-                onto: surfaceContext,
-                width: original.width,
-                height: original.height,
-                scale: 1.0,
-                original: original,
-                fallbackStyle: style,
-                fallbackGranularity: granularity
-            ) { spec in
-                if let cached = effectCache[spec] {
-                    return cached
-                }
-                guard let generated = makeEffectImage(
-                    from: original,
-                    style: spec.style,
-                    granularity: spec.granularity,
-                    originalWidth: original.width,
-                    originalHeight: original.height
-                ) else {
-                    return nil
-                }
-                effectCache[spec] = generated
-                return generated
-            }
-
-            guard let composited = surfaceContext.makeImage() else {
-                return nil
-            }
-            maskedImage = composited
-        }
-
-        return cropImage(maskedImage, normalizedCrop: cropRect)
+        if strokes.isEmpty { return cropImage(original, normalizedCrop: cropRect) }
+        return ImageTiles(original: original, strokes: strokes, style: style, granularity: granularity)
+            .export(crop: cropRect)
     }
 
     static func flattenedOnWhite(_ image: CGImage) -> CGImage {

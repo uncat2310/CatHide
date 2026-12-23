@@ -22,7 +22,8 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "MosaicCore"
+            name: "MosaicCore",
+            resources: [.copy("OCRModels")]
         ),
         .executableTarget(
             name: "CatHide",
@@ -34,6 +35,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "CatHideOCR",
+            dependencies: ["MosaicCore"]
+        ),
+        .executableTarget(
+            name: "CatHideUpdate",
             dependencies: ["MosaicCore"]
         ),
         .testTarget(

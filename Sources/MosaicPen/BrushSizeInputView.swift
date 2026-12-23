@@ -17,7 +17,7 @@ struct BrushSizeInputView: View {
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
-                    .frame(width: 34, height: 22)
+                    .frame(width: 36, height: 28)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(Color.primary.opacity(0.08))
@@ -52,7 +52,7 @@ struct BrushSizeInputView: View {
                     Text("\(Int(state.brushSize.rounded()))")
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
                         .foregroundStyle(Color.primary.opacity(0.88))
-                        .frame(width: 34, height: 22)
+                        .frame(width: 36, height: 28)
                         .background(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(isHovering ? Color.primary.opacity(0.08) : Color.clear)
@@ -63,7 +63,7 @@ struct BrushSizeInputView: View {
                 .onHover { hovering in
                     isHovering = hovering
                 }
-                .help("点击输入笔刷大小（8–120）")
+                .help("笔刷大小（8–120）")
             }
         }
     }

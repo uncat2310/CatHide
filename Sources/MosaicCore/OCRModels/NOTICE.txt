@@ -1,0 +1,18 @@
+CatHide macOS offline OCR
+
+PaddleOCR PP-OCRv6 small detection and recognition, PP-OCRv5 Korean mobile recognition.
+Copyright PaddlePaddle Authors. https://github.com/PaddlePaddle/PaddleOCR
+ONNX exports by RapidOCR. https://github.com/RapidAI/RapidOCR
+Licensed under Apache-2.0 (see Apache-2.0.txt).
+
+Derived from https://github.com/uncat2310/CatHide-Windows/releases/tag/ocr-v1
+Input files and SHA-256 as pinned by CatHide-Windows 5a8ca1a
+PP-OCRv6_det_small.onnx 090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f
+PP-OCRv6_rec_small.onnx 6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884
+korean_PP-OCRv5_rec_mobile.onnx cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b
+
+Modified for CatHide macOS. Converted offline to Core ML programs using
+coremltools 8.3.0, macOS 14 target, FP16 weights, batch size 1, flexible
+image dimensions. Class indices and scores are reduced in the model.
+Dictionaries extracted from the original recognition metadata. Compiled
+with Apple's coremlcompiler. No external inference runtime is required.

@@ -70,8 +70,8 @@ public enum SmartCompressor {
     static let jpegQualities: [Double] = [0.92, 0.86, 0.8, 0.74, 0.68, 0.6]
 
     /// - Parameter halveSize: also scale to half the pixel size, e.g. a Retina screenshot to 1x.
-    public static func compress(_ input: CGImage, halveSize: Bool = false) -> Result? {
-        guard let original = MosaicRenderer.encodeImage(input, format: .png, stripMetadata: true) else { return nil }
+    public static func compress(_ input: CGImage, halveSize: Bool = false, knownOriginalBytes: Int? = nil) -> Result? {
+        guard !Task.isCancelled else { return nil }
         let image: CGImage
         if halveSize, input.width >= 2, input.height >= 2,
            let half = resized(input, width: input.width / 2, height: input.height / 2) {
@@ -79,37 +79,32 @@ public enum SmartCompressor {
         } else {
             image = input
         }
-        guard let pixels = RGBAPixels(image) else { return nil }
-
+        guard let png = MosaicRenderer.encodeImage(image, format: .png, stripMetadata: true) else { return nil }
+        let originalSize: Int
+        if image === input { originalSize = png.count }
+        else if let knownOriginalBytes { originalSize = knownOriginalBytes }
+        else if let bytes = MosaicRenderer.encodeImage(input, format: .png, stripMetadata: true)?.count {
+            originalSize = bytes
+        } else { return nil }
+        guard !Task.isCancelled, let pixels = RGBAPixels(image) else { return nil }
         let content = classify(pixels)
-        var best: (data: Data, format: Format)
-        if image === input {
-            best = (original, .png)
-        } else if let png = MosaicRenderer.encodeImage(image, format: .png, stripMetadata: true) {
-            best = (png, .png)
-        } else {
-            return nil
-        }
-
+        var best: (data: Data, format: Format) = (png, .png)
         if pixels.isOpaque, let palette = palettePNG(pixels), palette.data.count < best.data.count {
             best = (palette.data, .pngPalette(colors: palette.colors))
-        }
-
-        // JPEG has no transparency, and a palette PNG is already tiny.
-        if pixels.isOpaque, case .png = best.format, let jpeg = bestJPEG(image, pixels: pixels, content: content) {
-            let worthIt = content == .photo ? 0.9 : 0.5
-            if Double(jpeg.data.count) < Double(best.data.count) * worthIt {
+        } else if pixels.isOpaque, !Task.isCancelled, max(image.width, image.height) <= 65_535 {
+            let limit = Double(png.count) * (content == .photo ? 0.9 : 0.5)
+            if let jpeg = bestJPEG(image, pixels: pixels, content: content, limit: limit) {
                 best = (jpeg.data, .jpeg(quality: jpeg.quality))
             }
         }
-
+        guard !Task.isCancelled else { return nil }
         return Result(
             data: best.data,
             format: best.format,
             content: content,
             width: image.width,
             height: image.height,
-            originalBytes: original.count
+            originalBytes: originalSize
         )
     }
 
@@ -141,18 +136,16 @@ public enum SmartCompressor {
         var index: [UInt32: UInt8] = [:]
         index.reserveCapacity(256)
         var table: [UInt32] = []
-        var indices = [UInt8](repeating: 0, count: px.data.count)
-        for i in 0..<px.data.count {
-            let c = px.data[i]
-            if let found = index[c] {
-                indices[i] = found
-            } else {
-                guard table.count < 256 else { return nil }
-                let n = UInt8(table.count)
-                index[c] = n
-                table.append(c)
-                indices[i] = n
-            }
+        // Reject true-colour images before committing a full index plane.
+        for c in px.data where index[c] == nil {
+            guard table.count < 256 else { return nil }
+            index[c] = UInt8(table.count)
+            table.append(c)
+        }
+        guard !Task.isCancelled else { return nil }
+        var indices = Data(count: px.data.count)
+        indices.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for i in px.data.indices { bytes[i] = index[px.data[i]]! }
         }
         var rgb = [UInt8]()
         rgb.reserveCapacity(table.count * 3)
@@ -163,7 +156,7 @@ public enum SmartCompressor {
         }
         guard let base = CGColorSpace(name: CGColorSpace.sRGB),
               let space = CGColorSpace(indexedBaseSpace: base, last: table.count - 1, colorTable: rgb),
-              let provider = CGDataProvider(data: Data(indices) as CFData),
+              let provider = CGDataProvider(data: indices as CFData),
               let indexed = CGImage(
                   width: px.width,
                   height: px.height,
@@ -183,16 +176,31 @@ public enum SmartCompressor {
 
     // MARK: - JPEG search
 
-    static func bestJPEG(_ image: CGImage, pixels: RGBAPixels, content: Content) -> (data: Data, quality: Double)? {
+    static func bestJPEG(_ image: CGImage, pixels: RGBAPixels, content: Content, limit: Double)
+        -> (data: Data, quality: Double)? {
         let target = content == .photo ? photoPSNR : graphicPSNR
+        // Try the smallest candidate first. If it cannot save enough bytes,
+        // avoid decoding it or trying five more copies of the same screenshot.
+        var lo = 0, hi = jpegQualities.count - 1
         var chosen: (Data, Double)?
-        for q in jpegQualities {
-            guard let data = encode(image, type: .jpeg, quality: q),
-                  let decoded = MosaicRenderer.loadOrientedImage(from: data),
-                  let back = RGBAPixels(decoded),
-                  let score = psnr(pixels, back) else { break }
-            if score < target { break }
-            chosen = (data, q)
+        var index = hi
+        while lo <= hi && !Task.isCancelled {
+            let q = jpegQualities[index]
+            let result: (Data, Double)? = autoreleasepool {
+                guard let data = encode(image, type: .jpeg, quality: q) else { return nil }
+                guard Double(data.count) < limit else { return (data, .infinity) }
+                guard !Task.isCancelled, let decoded = MosaicRenderer.loadOrientedImage(from: data),
+                      let back = RGBAPixels(decoded), let score = psnr(pixels, back) else { return nil }
+                return (data, score)
+            }
+            guard let (data, score) = result else { break }
+            if score >= target {
+                if Double(data.count) < limit { chosen = (data, q) }
+                lo = index + 1
+            } else {
+                hi = index - 1
+            }
+            index = (lo + hi) / 2
         }
         return chosen
     }
@@ -200,16 +208,16 @@ public enum SmartCompressor {
     /// PSNR over the RGB channels; ∞ is returned as 99.
     static func psnr(_ a: RGBAPixels, _ b: RGBAPixels) -> Double? {
         guard a.width == b.width, a.height == b.height else { return nil }
-        var sum: Double = 0
+        var sum: Int = 0
         let n = a.data.count
         for i in 0..<n {
             let p = a.data[i], q = b.data[i]
             let dr = Int(p & 0xFF) - Int(q & 0xFF)
             let dg = Int((p >> 8) & 0xFF) - Int((q >> 8) & 0xFF)
             let db = Int((p >> 16) & 0xFF) - Int((q >> 16) & 0xFF)
-            sum += Double(dr * dr + dg * dg + db * db)
+            sum += dr * dr + dg * dg + db * db
         }
-        let mse = sum / Double(n * 3)
+        let mse = Double(sum) / Double(n * 3)
         return mse == 0 ? 99 : 10 * log10(255 * 255 / mse)
     }
 
@@ -262,22 +270,15 @@ struct RGBAPixels {
                 bitsPerComponent: 8,
                 bytesPerRow: width * 4,
                 space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
             ) else { return false }
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
         guard ok else { return nil }
-        // byteOrder32Little + premultipliedLast stores A,B,G,R in memory → UInt32 reads 0xRRGGBBAA.
-        // Normalise so that R is the low byte and A the high byte.
-        var opaque = true
-        for i in 0..<buffer.count {
-            let v = buffer[i]
-            let a = v & 0xFF, b = (v >> 8) & 0xFF, g = (v >> 16) & 0xFF, r = (v >> 24) & 0xFF
-            if a != 0xFF { opaque = false }
-            buffer[i] = r | (g << 8) | (b << 16) | (a << 24)
-        }
+        // RGBA bytes already place red in the low byte of a native UInt32
+        // on both supported architectures. Avoid rewriting every pixel.
         data = buffer
-        isOpaque = opaque
+        isOpaque = !buffer.contains { $0 < 0xff00_0000 }
     }
 }

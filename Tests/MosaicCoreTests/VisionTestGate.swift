@@ -1,12 +1,26 @@
-import Foundation
+import CoreImage
+@testable import MosaicCore
 import XCTest
 
-/// Tests that run Apple Vision are opt-in. macOS builds a model cache of several GB for every
-/// binary it has not seen before, and each `swift test` after a change links a new test binary
-/// (and a new CatHideOCR), so running them every time writes ~5 GB per binary to the system disk.
-/// Run them with `CATHIDE_VISION_TESTS=1 swift test` before a release or after changing detection.
-func requireVisionTests() throws {
-    guard ProcessInfo.processInfo.environment["CATHIDE_VISION_TESTS"] == "1" else {
-        throw XCTSkip("Vision 识别测试默认跳过；用 CATHIDE_VISION_TESTS=1 swift test 运行")
+/// Only the OCR result panel may receive Vision barcode payloads.
+/// Privacy detection needs the bounding box and translation needs neither.
+final class VisionTestGate: XCTestCase {
+    func testQRCodeAndBarcode() throws {
+        let ci = CIContext(options: [.useSoftwareRenderer: true])
+        for type in ["CIQRCodeGenerator", "CICode128BarcodeGenerator"] {
+            let filter = try XCTUnwrap(CIFilter(name: type))
+            filter.setValue(Data("CatHide-018".utf8), forKey: "inputMessage")
+            let code = try XCTUnwrap(filter.outputImage).transformed(by: CGAffineTransform(scaleX: 4, y: 4))
+            let image = try XCTUnwrap(ci.createCGImage(code, from: code.extent))
+            let read = try RecognizedPage.local(image, job: .reading)
+            XCTAssertTrue(read.codes.contains("CatHide-018"))
+            let privacy = try RecognizedPage.local(image, job: .privacy)
+            XCTAssertTrue(privacy.masks.contains { $0.kind == .code })
+            XCTAssertTrue(privacy.codes.isEmpty)
+            XCTAssertFalse(privacy.masks.contains { $0.text.contains("CatHide-018") })
+            let translation = try RecognizedPage.local(image, job: .translation)
+            XCTAssertTrue(translation.codes.isEmpty)
+            XCTAssertTrue(translation.masks.isEmpty)
+        }
     }
 }
