@@ -64,6 +64,8 @@ public final class MosaicDocumentState {
     public var cropRect: NormalizedCropRect = .full
     public var rotationQuarterTurns: Int = 0
     public var isCropping: Bool = false { didSet { if isCropping { endTranslationPreview() } } }
+    // The canvas supplies the exposed part of a long page for aspect presets.
+    @ObservationIgnored public var cropViewport: NormalizedCropRect?
     public var draftCropRect: NormalizedCropRect = .full
     public var cropAspectPreset: CropAspectPreset = .free
     public var isComparingOriginal: Bool = false
@@ -161,6 +163,7 @@ public final class MosaicDocumentState {
     }
 
     private struct CropBackup {
+        let zoom: ZoomMode
         let cropRect: NormalizedCropRect
         let rotationQuarterTurns: Int
         let strokes: [MosaicStroke]
@@ -917,14 +920,19 @@ public final class MosaicDocumentState {
     public func beginCrop() {
         guard canCrop, !isCropping else { return }
         cropBackup = CropBackup(
+            zoom: zoomMode,
             cropRect: cropRect,
             rotationQuarterTurns: rotationQuarterTurns,
             strokes: strokes,
             redoStack: redoStack
         )
+        if !cropRect.isFull || (currentItem?.isScrollCapture != true &&
+            (originalImage.map { CGFloat($0.height) <= CGFloat($0.width) * 2.5 } ?? true)) {
+            zoomMode = .fit
+        }
+        cropViewport = nil
         draftCropRect = cropRect
         cropAspectPreset = .free
-        zoomMode = .fit
         isFilmstripExpandedWhileZoomed = false
         isCropping = true
     }
@@ -939,11 +947,26 @@ public final class MosaicDocumentState {
             return
         }
         draftCropRect = CanvasNavigationMath.fittedCropRect(
-            within: .full,
+            within: preset == .original ? .full : (cropViewport ?? .full),
             aspectRatio: ratio,
             imageWidth: CGFloat(originalImage.width),
             imageHeight: CGFloat(originalImage.height)
         )
+    }
+
+    public enum PageCrop { case above, below, screen }
+
+    public func cropPage(_ action: PageCrop) {
+        guard isCropping, let view = cropViewport else { return }
+        let draft = draftCropRect
+        let top = action == .below ? draft.y + draft.height : view.y + view.height
+        let bottom = action == .above ? draft.y : view.y
+        // If a new boundary passes the old opposite edge, start a fresh range.
+        let low = bottom < top ? bottom : (action == .above ? 0 : bottom)
+        let high = bottom < top ? top : (action == .below ? 1 : top)
+        cropAspectPreset = .free
+        draftCropRect = action == .screen ? view : NormalizedCropRect(
+            x: draft.x, y: low, width: draft.width, height: high - low)
     }
 
     public func resetDraftCrop() {
@@ -996,7 +1019,7 @@ public final class MosaicDocumentState {
     public func applyCrop() {
         guard isCropping else { return }
         restoreSnapshot = nil
-        let changed = draftCropRect != cropRect
+        let changed = draftCropRect != cropRect || cropBackup?.rotationQuarterTurns != rotationQuarterTurns
         cropRect = draftCropRect
         isCropping = false
         cropBackup = nil
@@ -1028,9 +1051,9 @@ public final class MosaicDocumentState {
             }
             maskRevision += 1
         }
+        zoomMode = cropBackup?.zoom ?? .fit
         cropBackup = nil
         isCropping = false
-        zoomMode = .fit
     }
 
     public func adjustBrushSize(by delta: CGFloat) {

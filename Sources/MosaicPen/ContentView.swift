@@ -559,7 +559,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 48)
-                .floatingGlassCapsule()
+                .editorGlassCapsule()
             }
 
             LiquidGlassZoomControl(
@@ -576,7 +576,7 @@ struct ContentView: View {
             )
             .padding(.horizontal, 6)
             .frame(height: state.translationID == nil ? 48 : 42)
-            .floatingGlassCapsule()
+            .editorGlassCapsule()
         }
         .transaction { if reduceMotion { $0.animation = nil } }
     }
@@ -652,25 +652,43 @@ struct ContentView: View {
 
     private var floatingCropPill: some View {
         HStack(spacing: 10) {
-            LiquidGlassSegmentedControl(
-                options: CropAspectPreset.allCases,
-                selection: Binding(
-                    get: { state.cropAspectPreset },
-                    set: { state.setCropAspectPreset($0) }
-                )
-            ) { preset in
-                Text(preset.title)
+            if isReading {
+                Button("裁掉上方") { state.cropPage(.above) }
+                    .buttonStyle(ToolButtonStyle(text: true)).help("从当前视图顶部开始保留")
+                Button("裁掉下方") { state.cropPage(.below) }
+                    .buttonStyle(ToolButtonStyle(text: true)).help("保留到当前视图底部")
+                Button("只留此屏") { state.cropPage(.screen) }
+                    .buttonStyle(ToolButtonStyle(text: true)).help("选中当前可见区域")
+                Menu(state.cropAspectPreset == .free ? "比例" : state.cropAspectPreset.title) {
+                    ForEach(CropAspectPreset.allCases, id: \.self) { preset in
+                        Button(preset.title) { state.setCropAspectPreset(preset) }
+                    }
+                }.menuStyle(.borderlessButton).fixedSize()
+            } else {
+                LiquidGlassSegmentedControl(
+                    options: CropAspectPreset.allCases,
+                    selection: Binding(
+                        get: { state.cropAspectPreset },
+                        set: { state.setCropAspectPreset($0) }
+                    )
+                ) { preset in
+                    Text(preset.title)
+                }
+                .frame(width: 238)
             }
-            .frame(width: 238)
-
             ToolDivider()
-
-            Button("旋转 90°", systemImage: "rotate.right") { state.rotateClockwiseInCrop() }
-                .buttonStyle(ToolButtonStyle(text: true))
+            Button {
+                state.rotateClockwiseInCrop()
+            } label: {
+                if isReading { Image(systemName: "rotate.right") }
+                else { Label("旋转 90°", systemImage: "rotate.right") }
+            }
+                .accessibilityLabel("旋转 90°")
+                .buttonStyle(ToolButtonStyle(text: !isReading))
                 .help("顺时针旋转 90°")
             Button("还原") { state.resetDraftCrop() }
                 .buttonStyle(ToolButtonStyle(text: true))
-                .disabled(state.draftCropRect.isFull)
+                .disabled(state.draftCropRect.isFull && state.cropAspectPreset == .free)
                 .help("恢复完整裁剪范围")
             ToolDivider()
             Button("取消") { state.cancelCrop() }
@@ -685,7 +703,7 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .frame(minHeight: 36)
         .padding(.vertical, 6)
-        .floatingGlassCapsule()
+        .editorGlassCapsule()
         .transaction { if reduceMotion { $0.animation = nil } }
     }
 

@@ -267,8 +267,7 @@ struct LongEditor: View {
     @State private var history: [Trim] = []
     @State private var redoStack: [Trim] = []
     @State private var cutting = false
-    @State private var zoom = 1.0
-    @State private var drag: CGRect?
+    @State private var zoom: CGFloat = 1
     init(image: CGImage, scale: CGFloat, warning: String, columns: Range<Int>? = nil) {
         self.image = image
         self.scale = scale
@@ -282,6 +281,7 @@ struct LongEditor: View {
     }
     private func commit(_ next: Trim) {
         guard next != trim, next.right - next.left > 4, next.height > 4 else { return }
+        if history.count >= 50 { history.removeFirst() }
         history.append(trim)
         redoStack.removeAll()
         trim = next
@@ -290,100 +290,24 @@ struct LongEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             if !warning.isEmpty { Text(warning).foregroundStyle(.orange).padding(6) }
-            GeometryReader { geo in
-                ScrollView([.horizontal, .vertical]) {
-                    let w = trim.right - trim.left
-                    let factor = (geo.size.width - 50) / CGFloat(w) * zoom
-                    let bands = trim.bands
-                    VStack(spacing: 0) {
-                        ForEach(bands, id: \.self) { band in
-                            if let part = image.cropping(
-                                to: CGRect(x: trim.left, y: band.lowerBound, width: w, height: band.count))
-                            {
-                                Image(decorative: part, scale: 1).resizable().frame(
-                                    width: CGFloat(w) * factor, height: CGFloat(band.count) * factor)
-                                    .overlay(alignment: .bottom) {
-                                        if band != bands.last {
-                                            Rectangle().fill(.tint).frame(height: 1)
-                                                .allowsHitTesting(false)
-                                        }
-                                    }
-                            }
-                        }
-                    }.overlay {
-                        if let drag {
-                            Rectangle().fill(.red.opacity(0.3)).frame(width: drag.width, height: drag.height)
-                                .position(x: drag.midX, y: drag.midY)
-                        }
-                    }
-                    .overlay(Rectangle().stroke(Color.accentColor, lineWidth: 2))
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 2).onChanged { value in
-                            let a = value.startLocation
-                            let b = value.location
-                            let width = CGFloat(w) * factor
-                            let height = CGFloat(trim.height) * factor
-                            if cutting {
-                                drag = CGRect(x: 0, y: min(a.y, b.y), width: width, height: abs(b.y - a.y))
-                            } else if a.x < 20 {
-                                drag = CGRect(x: 0, y: 0, width: max(0, b.x), height: height)
-                            } else if a.x > width - 20 {
-                                drag = CGRect(x: b.x, y: 0, width: max(0, width - b.x), height: height)
-                            } else if a.y < 20 {
-                                drag = CGRect(x: 0, y: 0, width: width, height: max(0, b.y))
-                            } else if a.y > height - 20 {
-                                drag = CGRect(x: 0, y: b.y, width: width, height: max(0, height - b.y))
-                            }
-                        }.onEnded { _ in
-                            defer { drag = nil }
-                            guard let r = drag else { return }
-                            var next = trim
-                            if cutting {
-                                let lo = trim.sourceY(max(0, Int(r.minY / factor)))
-                                let hi = trim.sourceY(min(trim.height, Int(r.maxY / factor)))
-                                if hi > lo { next.cuts.append(lo..<hi) }
-                            } else if r.height == CGFloat(trim.height) * factor {
-                                if r.minX == 0 {
-                                    next.left += Int(r.width / factor)
-                                } else {
-                                    next.right -= Int(r.width / factor)
-                                }
-                            } else if r.minY == 0 {
-                                next.top = trim.sourceY(Int(r.height / factor))
-                            } else {
-                                next.bottom = trim.sourceY(max(0, Int(r.minY / factor)))
-                            }
-                            commit(next)
-                        }
-                    )
-                    .overlay(alignment: .topTrailing) {
-                        // Keep controls outside the image renderer and the crop drag gesture.
-                        ForEach(bands.dropLast(), id: \.self) { band in
-                            let row = bands.prefix { $0.lowerBound <= band.lowerBound }.reduce(0) { $0 + $1.count }
-                            Button("恢复", systemImage: "arrow.uturn.backward") {
-                                if let next = trim.restoringSeam(after: band.upperBound) { commit(next) }
-                            }
-                            .buttonStyle(ToolButtonStyle(side: 30, text: true))
-                            .floatingGlassCapsule()
-                            .help("恢复此段")
-                            .offset(x: -24, y: CGFloat(row) * factor - 15)
-                        }
-                    }
-                    .padding(22)
-                }
-            }
+            LongPreview(image: image, trim: trim, cutting: cutting, zoom: $zoom, commit: commit)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 6) {
-                Text("\(trim.right-trim.left) × \(trim.height)").monospacedDigit()
-                    .font(.callout).padding(.leading, 6)
-                Slider(value: $zoom, in: 0.2...3).frame(width: 76)
-                    .accessibilityLabel("长图缩放").help("调整预览大小")
+                Menu {
+                    Button("适应宽度") { zoom = 1 }.keyboardShortcut("0")
+                    Button("放大") { zoom = min(3, zoom * 1.25) }.keyboardShortcut("+")
+                    Button("缩小") { zoom = max(0.25, zoom / 1.25) }.keyboardShortcut("-")
+                } label: {
+                    Text(verbatim: "\(trim.right - trim.left) × \(trim.height)").monospacedDigit()
+                }
+                .menuStyle(.borderlessButton).fixedSize().padding(.leading, 6)
+                .help("预览缩放 · ⌘滚轮 · ⌘0 适应宽度")
                 ToolDivider()
                 Button("剪掉一段", systemImage: "scissors") { cutting.toggle() }
                     .buttonStyle(ToolButtonStyle(selected: cutting, text: true))
                     .accessibilityAddTraits(cutting ? .isSelected : [])
                     .keyboardShortcut("x", modifiers: [])
-                    .help(cutting ? "拖选要剪掉的部分，Esc 退出" : "剪掉中间一段 (X)")
+                    .help(cutting ? "拖选中段，拖边裁剪，Esc 退出" : "剪掉中间一段 (X)")
                 Button("撤销", systemImage: "arrow.uturn.backward") {
                     if let old = history.popLast() { redoStack.append(trim); trim = old }
                 }.labelStyle(.iconOnly).buttonStyle(ToolButtonStyle())

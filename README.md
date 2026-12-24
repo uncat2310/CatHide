@@ -2,11 +2,11 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0.2
+# 猫猫藏藏 CatHide 2.0.3
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.2/CatHide-v2.0.2-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.2/CatHide-v2.0.2-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.3/CatHide-v2.0.3-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.3/CatHide-v2.0.3-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
@@ -83,11 +83,15 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 **双栏网页只截其中一栏**　把选区中心放进要滚动的那一栏，按 `L`。授权「辅助功能」后可自动滚动，未授权时手动滚动。到达底部自动结束，按 `Esc` 可提前收尾。截图期间请保持目标窗口可见且位置不变。
 
-预览里拖动四边裁掉空白或固定侧栏。按 `X` 上下拖选可剪掉中间一段，`⌘Z` 撤销，`⇧⌘Z` 重做，点接缝上的「恢复」可单独找回该段。需要保留原始宽度时，选「恢复 → 恢复原宽」。
+- **裁边**　左右两侧任意位置都能拖。滚到开头或末尾，拖动上边或下边。
+- **剪掉一段**　按 `X` 在图内上下拖选，靠近窗口边缘会自动滚动。此时仍可直接裁边。
+- **恢复**　点接缝上的回退箭头，或按 `⌘Z` 撤销、`⇧⌘Z` 重做。选「恢复 → 恢复原宽」找回侧栏。
 
 <img src="docs/screenshots/long.png" width="720" alt="长截图预览，蓝线标记可恢复的接缝，下方可撤销、重做、精修、保存和复制">
 
-按 `E` 进入精修，长图从顶部按宽度打开。滚轮或触控板上下浏览，空格加拖动平移，`⌘` 加滚轮缩放，`Home` / `End` 跳到首尾。在长图上缩放时，打码笔保持屏幕上的直径，画笔、箭头和橡皮擦按原图像素计算。预览缩放不改变导出分辨率。
+**长图精修**　按 `E` 从顶部按宽度打开。滚轮上下浏览，`⌘` 加滚轮缩放，`Home` / `End` 跳到首尾，`Page Up` / `Page Down` 翻页。预览缩放不改变导出分辨率。
+
+**跨屏裁剪**　打开裁剪，滚到起点选「裁掉上方」，再滚到终点选「裁掉下方」。只要当前画面就选「只留此屏」。固定比例在「比例」里。`Return` 完成，`Esc` 取消。
 
 长图上限为 100,000 像素高，同时不超过 134,217,728 像素。动画、重复内容或遮挡可能导致拼接提前结束。遇到这种情况，请缩小选区，避开固定工具栏和视频。
 

@@ -232,7 +232,7 @@ public struct NormalizedCropRect: Equatable, Codable, Sendable {
     }
 
     public var isFull: Bool {
-        abs(x) < 1e-4 && abs(y) < 1e-4 && abs(width - 1) < 1e-4 && abs(height - 1) < 1e-4
+        abs(x) < 1e-8 && abs(y) < 1e-8 && abs(width - 1) < 1e-8 && abs(height - 1) < 1e-8
     }
 
     public func pixelRect(width imgW: Int, height imgH: Int) -> CGRect {
