@@ -316,11 +316,12 @@ struct InlineTranslationBar: View {
                 }),
                 previewWhileDragging: false
             ) { language in
-                Text(String(language.name.prefix(1))).accessibilityLabel("翻译为" + language.name)
+                Text(String(language.name.prefix(1)))
+                    .accessibilityLabel("翻译为" + language.name)
+                    .help("翻译为" + language.name)
             }
             .frame(width: 136, height: 30)
             .disabled(model.target == nil)
-            .accessibilityLabel("翻译为")
             .padding(.trailing, 4)
             ToolDivider()
             Button("列表", systemImage: "list.bullet", action: toggleList)

@@ -8,12 +8,13 @@ public struct TranslationPlan: Sendable {
     private let positions: [[Int]]
     public let batches: [[String]]
 
-    public init(_ source: [String], prioritizeFirstRows: Bool = false) {
+    public init(_ source: [String], prioritizeFirstRows: Bool = false, keepNumbersLocal: Bool = false) {
         self.source = source
         var lookup: [String: Int] = [:]
         var positions: [[Int]] = []
         var unique: [String] = []
         for (index, text) in source.enumerated() {
+            if keepNumbersLocal && !text.contains(where: \.isLetter) { continue }
             if source.count > 8 {
                 // A spinner, caret or checkbox often reads as a single Latin
                 // letter. Translating it would paint over the actual icon.
