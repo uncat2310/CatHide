@@ -56,6 +56,23 @@ struct TranslationService: Sendable {
             defaults.string(forKey: "translate.provider").flatMap(Self.init(rawValue:)) ?? .index
         }
     }
+    enum IndexModel: String, CaseIterable {
+        case fast = "2B", balanced = "9B", large = "35B-A3B"
+
+        var identifier: String { "Index-Translate-" + rawValue }
+        var title: String {
+            switch self {
+            case .fast: "快速 · 2B"
+            case .balanced: "均衡 · 9B"
+            case .large: "35B-A3B"
+            }
+        }
+
+        func cacheKey(_ prompt: String) -> RecentTranslations.Key? {
+            guard prompt.utf8.count <= 16_384 else { return nil }
+            return SHA256.hash(data: Data((identifier + "\n" + prompt).utf8))
+        }
+    }
     static let endpoints = [
         ("Ollama", "http://localhost:11434/v1"),
         ("LM Studio", "http://localhost:1234/v1"),
@@ -74,13 +91,15 @@ struct TranslationService: Sendable {
     var model = ""
     var vision = false
     var thinking = false
+    var indexModel = IndexModel.fast
     static var current: Self {
         let d = UserDefaults.standard
         return Self(
             provider: .preferred(in: d),
             base: d.string(forKey: "translate.url") ?? "http://localhost:11434/v1",
             model: d.string(forKey: "translate.model") ?? "", vision: d.bool(forKey: "translate.vision"),
-            thinking: d.bool(forKey: "translate.thinking"))
+            thinking: d.bool(forKey: "translate.thinking"),
+            indexModel: IndexModel(rawValue: d.string(forKey: "translate.indexModel") ?? "") ?? .fast)
     }
     var sendsImage: Bool { provider == .custom && vision }
     private var account: [String: Any] {
@@ -120,6 +139,7 @@ struct TranslationService: Sendable {
         d.set(model, forKey: "translate.model")
         d.set(vision, forKey: "translate.vision")
         d.set(thinking, forKey: "translate.thinking")
+        d.set(indexModel.rawValue, forKey: "translate.indexModel")
     }
     func endpoint(_ path: String) throws -> URL {
         let address = provider == .index ? "https://index-translate.bilibili.com/v1" : base.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -192,7 +212,7 @@ struct TranslationService: Sendable {
     /// Build transport fields independently of the Keychain. Only an explicitly
     /// enabled custom provider receives image parts, never a text-only provider.
     func chatBody(_ prompt: String, images: [Data], stream: Bool) throws -> [String: Any] {
-        let name = provider == .index ? "Index-Translate-35B-A3B" : model.trimmingCharacters(in: .whitespaces)
+        let name = provider == .index ? indexModel.identifier : model.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { throw Problem.message("请输入模型名称") }
         var message: [String: Any] = ["role": "user", "content": prompt]
         if !images.isEmpty {
@@ -208,7 +228,7 @@ struct TranslationService: Sendable {
         if provider == .index {
             body["max_tokens"] = prompt.count < 700 ? 2048 : 4096
             body["temperature"] = 0
-            body["enable_thinking"] = false
+            body["chat_template_kwargs"] = ["enable_thinking": false]
         } else {
             let host = try endpoint("chat/completions").host?.lowercased() ?? ""
             switch host {
@@ -312,7 +332,8 @@ struct TranslationService: Sendable {
             return try await translateBatch(lines, target: target, partial: partial)
         }
         let base = provider == .index ? 1 : 0
-        return try await TranslationPlan(lines, prioritizeFirstRows: progress != nil).translate(progress: progress) { group, receive in
+        let plan = TranslationPlan(lines, prioritizeFirstRows: progress != nil, keepNumbersLocal: provider == .index)
+        return try await plan.translate(progress: progress) { group, receive in
             let update: LineUpdate = { stream in
                 if let rows = TranslationPlan.completed(stream, count: group.count, base: base) { await receive?(rows) }
             }
@@ -321,52 +342,56 @@ struct TranslationService: Sendable {
         }
     }
 
-    private func translateBatch(_ lines: [String], target: String, partial: Partial?, onLine: LineUpdate? = nil) async throws -> [String] {
+    private func translationPrompt(_ lines: [String], target: String) -> String {
         let language = provider == .index && target == "中文" ? "简体中文" : target
         let base = provider == .index ? 1 : 0
+        if lines.count == 1 {
+            return provider == .index
+                ? "请将以下文本翻译为\(language)，直接输出翻译结果，不要进行任何解释。\n\n" + lines[0]
+                : "请翻译为\(target)，只返回译文。\n" + lines[0]
+        }
         let text = lines.enumerated().map {
             "[\($0.offset + base)] " + $0.element.replacingOccurrences(of: "\n", with: " ")
         }.joined(separator: "\n")
-        let prompt: String
-        if provider == .index {
-            prompt = lines.count == 1
-                ? "请将以下文本翻译为\(language)，直接输出翻译结果，不要进行任何解释。\n\n" + lines[0]
-                : "请将以下文本逐行翻译为\(language)，每行开头的 [编号] 原样保留，行数不变，直接输出翻译结果，不要进行任何解释。\n\n" + text
-        } else {
-            prompt = lines.count == 1
-                ? "请翻译为\(target)，只返回译文。\n" + lines[0]
-                : "逐行翻译为\(target)，每行保留开头的 [编号]、正文中的数字（包括 0）和专有标识，不要合并行，只返回译文。\n" + text
-        }
-        let key = provider == .index && prompt.utf8.count <= 16_384
-            ? SHA256.hash(data: Data(prompt.utf8)) : nil
+        return provider == .index
+            ? "请将以下文本逐行翻译为\(language)，每行开头的 [编号] 原样保留，行数不变，直接输出翻译结果，不要进行任何解释。\n\n" + text
+            : "逐行翻译为\(target)，每行保留开头的 [编号]、正文中的数字（包括 0）和专有标识，不要合并行，只返回译文。\n" + text
+    }
+
+    private func translateBatch(_ lines: [String], target: String, partial: Partial?, onLine: LineUpdate? = nil) async throws -> [String] {
+        let prompt = translationPrompt(lines, target: target)
+        let key = provider == .index ? indexModel.cacheKey(prompt) : nil
         if let key, let cached = await RecentTranslations.shared.lookup(key), cached.count == lines.count {
             try Task.checkCancellation()
             return cached
         }
         let reply = try await chat(prompt, partial: partial, onLine: onLine)
-        if lines.count == 1 {
-            if let key { await RecentTranslations.shared.store([reply], for: key) }
-            return [reply]
-        }
-        let pieces = TranslationPlan.numbered(reply, count: lines.count, base: base)
-        var output = [String]()
-        // Bound recovery work if the service returns an unnumbered paragraph.
-        var retries = 0
-        for i in lines.indices {
-            try Task.checkCancellation()
-            if let value = pieces[i], !value.isEmpty {
-                output.append(value)
-            } else if provider == .index, retries < 4 {
-                retries += 1
-                // Never shift later captions into a missing slot.
-                let single = "请将以下文本翻译为\(language)，直接输出翻译结果，不要进行任何解释。\n\n" + lines[i]
-                output.append(try await chat(single))
-            } else {
-                throw Problem.message("译文分段不完整，请重试")
-            }
+        let output = try await resolve(reply, for: lines) { missing in
+            try await chat(translationPrompt(missing, target: target))
         }
         if let key { await RecentTranslations.shared.store(output, for: key) }
         return output
+    }
+
+    /// Request just the missing labels together. IDs in the repair response are
+    /// relative to that subset, never to the full page.
+    func resolve(_ reply: String, for lines: [String], repair: ([String]) async throws -> String) async throws -> [String] {
+        try Task.checkCancellation()
+        if lines.count == 1 { return [reply] }
+        var rows = TranslationPlan.numbered(reply, count: lines.count, base: provider == .index ? 1 : 0)
+        let missing = rows.indices.filter { rows[$0]?.isEmpty != false }
+        let incomplete = Problem.message("译文分段不完整，请重试")
+        if !missing.isEmpty {
+            guard provider == .index, missing.count <= 4 else { throw incomplete }
+            let patch = try await repair(missing.map { lines[$0] })
+            try Task.checkCancellation()
+            let values = missing.count == 1 ? [patch] : TranslationPlan.numbered(patch, count: missing.count, base: 1)
+            for (i, value) in zip(missing, values) { rows[i] = value }
+        }
+        return try rows.map {
+            guard let value = $0, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw incomplete }
+            return value
+        }
     }
 
     func translatePicture(_ image: CGImage, target: String?, partial: Partial? = nil) async throws -> VisionTranslation {
@@ -470,6 +495,13 @@ struct TranslationSettings: View {
                     Divider()
                     Text("自定义接口").tag("custom")
                 }.help(custom ? config.base : config.provider.rawValue)
+                if config.provider == .index {
+                    Picker("模型", selection: $config.indexModel) {
+                        ForEach(TranslationService.IndexModel.allCases, id: \.self) { model in
+                            Text(model.title).tag(model)
+                        }
+                    }.onChange(of: config.indexModel) { status = "" }
+                }
                 if custom {
                     if showURL {
                         TextField("接口地址", text: $config.base, prompt: Text("https://…/v1"))
@@ -519,7 +551,7 @@ struct TranslationSettings: View {
                 }
             }
         }
-        .frame(height: custom ? (showURL ? 306 : 264) : 101)
+        .frame(height: custom ? (showURL ? 306 : 264) : config.provider == .index ? 144 : 101)
         .disabled(connecting)
         .task(id: custom ? config.base : nil) {
             storedFor = nil

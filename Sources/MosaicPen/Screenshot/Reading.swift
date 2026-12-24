@@ -120,11 +120,13 @@ struct ReadingView: View {
                                 fit()
                             }.labelStyle(.iconOnly).help("返回识别结果")
                         }
-                        Picker("译为", selection: $target) {
+                        Picker("译为", selection: Binding(get: { target }, set: { language in
+                            guard target != language else { return }
+                            target = language
+                            translate()
+                        })) {
                             ForEach(InlineTranslation.Language.allCases) { lang in Text(lang.name).tag(lang) }
-                        }.labelsHidden().fixedSize().onChange(of: target) { _, _ in
-                            if translating { translate() }
-                        }
+                        }.labelsHidden().fixedSize()
                     }
                     Spacer()
                     Button(translating && !submitted.isEmpty && input == submitted ? "重译" : "翻译") { translate() }
@@ -215,9 +217,10 @@ struct ReadingView: View {
                 status = needsAccessibility ? "" : "未读到选区，可粘贴后按 ⌘↩"
             }
             else {
-                let preferred = language(for: text)
-                if preferred != target { target = preferred }
-                else { translate() }
+                // The picker is not mounted yet. Start the first request here,
+                // including when a Chinese selection changes the target to English.
+                target = language(for: text)
+                translate()
             }
             return
         }

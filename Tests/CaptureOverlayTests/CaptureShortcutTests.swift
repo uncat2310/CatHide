@@ -123,6 +123,62 @@ final class CaptureShortcutTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
+    func testIndexModelScopeAndPrivacy() throws {
+        XCTAssertEqual(TranslationService().indexModel, .fast)
+        let models = TranslationService.IndexModel.allCases
+        XCTAssertEqual(Set(models.compactMap { $0.cacheKey("同一段文字") }).count, 3)
+        for model in models {
+            let service = TranslationService(provider: .index, model: "private", vision: true, thinking: true, indexModel: model)
+            let body = try service.chatBody("Hello", images: [], stream: true)
+            XCTAssertEqual(body["model"] as? String, "Index-Translate-" + model.rawValue)
+            XCTAssertEqual(body["stream"] as? Bool, true)
+            XCTAssertEqual((body["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"], false)
+            XCTAssertNil(body["enable_thinking"])
+            XCTAssertThrowsError(try service.chatBody("Hello", images: [Data([1, 2])], stream: true))
+            XCTAssertNil(model.cacheKey(String(repeating: "a", count: 16_385)))
+        }
+        let custom = TranslationService(provider: .custom, model: "private", indexModel: .large)
+        let body = try custom.chatBody("Hello", images: [], stream: true)
+        XCTAssertEqual(body["model"] as? String, "private")
+        XCTAssertNil(body["chat_template_kwargs"])
+    }
+
+    func testIndexRepairsAmbiguousRowsTogetherAndKeepsNumericLabelsLocal() async throws {
+        let service = TranslationService()
+        let lines = ["red", "green", "blue", "yellow", "white", "black"]
+        var calls = 0
+        let result = try await service.resolve("[5] 白\n[2] 绿\n[3] A\n[3] B", for: lines) { missing in
+            calls += 1
+            XCTAssertEqual(missing, ["red", "blue", "yellow", "black"])
+            return "[4] 黑\n[1] 红\n[3] 黄\n[2] 蓝"
+        }
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(result, ["红", "绿", "蓝", "黄", "白", "黑"])
+        let plan = TranslationPlan(["12:30", "Platform 12", "$15", "→", "駅"], keepNumbersLocal: true)
+        let translated = try await plan.translate { input, _ in
+            XCTAssertEqual(input, ["Platform 12", "駅"])
+            return ["12 号站台", "车站"]
+        }
+        XCTAssertEqual(translated, ["12:30", "12 号站台", "$15", "→", "车站"])
+        let dates = TranslationPlan(["1/12", "09:40"], keepNumbersLocal: true)
+        XCTAssertTrue(dates.batches.isEmpty)
+    }
+
+    func testIndexRepairNeverFillsFromTheWrongNumberOrReplaysPaidRequests() async {
+        let lines = ["a", "b", "c", "d", "e"]
+        for (provider, reply, expected) in [(TranslationService.Provider.index, "[1] 甲", 1),
+                                            (.index, "未编号", 0), (.custom, "[0] 甲", 0)] {
+            var calls = 0
+            do {
+                _ = try await TranslationService(provider: provider).resolve(reply, for: lines) { _ in
+                    calls += 1
+                    return "[1] 二\n[1] 错位\n[2] 三\n[4] 五"
+                }
+                XCTFail("Missing lines must prevent export")
+            } catch { XCTAssertEqual(calls, expected) }
+        }
+    }
+
     @MainActor func testOnlyRecentCompleteTranslationsAreReused() async {
         let cache = RecentTranslations()
         func key(_ text: String) -> RecentTranslations.Key { SHA256.hash(data: Data(text.utf8)) }

@@ -2,11 +2,11 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0.4
+# 猫猫藏藏 CatHide 2.0.5
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.4/CatHide-v2.0.4-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.4/CatHide-v2.0.4-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.5/CatHide-v2.0.5-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.5/CatHide-v2.0.5-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
@@ -62,8 +62,8 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 框选后按 `T`，翻译留在选区内。顶部可以切换中文、英语、日语、韩语，点列表逐段对照。译文排版会参考原文的位置、字重、颜色和背景。复杂底纹、密集图标、跨栏内容和小字仍可能误识别或错位。
 
-- **默认翻译**　哔哩哔哩 Index-Translate 免装语言包。识别在本机完成，仅发送待译文字。普通截图逐段显示译文，大图先显示进度。网关超时只重试该批一次。
-- **系统翻译**　在「设置 → 翻译」选 Apple 翻译。需要 macOS 15 或更高版本，首次使用可能需要下载语言包。
+- **默认翻译**　哔哩哔哩 Index-Translate 默认使用快速 2B，设置里可切换 9B 或 35B-A3B。识别在本机完成，仅发送待译文字。普通截图逐段显示译文，大图先显示进度。缺失的少量行会合并补译。
+- **系统翻译**　在「设置 → 翻译」选 Apple 翻译。需要 macOS 15 或更高版本，首次使用可能需要下载语言包。中、英、日、韩可互译。划选中文时自动译为英语，其余默认译为中文。
 - **自定义翻译**　在「设置 → 翻译」选择 DeepSeek 等服务，或选「自定义接口」填写兼容 OpenAI 的地址。用 `⌘V` 粘贴密钥，点模型框右侧箭头获取列表，也可手填。密钥按接口存入钥匙串。远程地址使用 HTTPS，本机支持 localhost HTTP。
 - **划词翻译**　选中文字，按 `⌃⌥D` 或你设置的快捷键。直接读取当前选区，不改动剪贴板。密码框不会取词。应用未提供选区时，可粘贴后按 `⌘↩`。
 
