@@ -1,6 +1,7 @@
 import KeyboardShortcuts
 import MosaicCore
 import SwiftUI
+import simd
 
 enum Feature: String, CaseIterable {
     case redact = "a"
@@ -73,14 +74,38 @@ struct FeatureSettings: View {
     @State private var listening: Feature?
     @State private var monitor: Any?
     @State private var message: String?
+    @State private var globalDefaults = false
+    private let globals: [KeyboardShortcuts.Name] = [.screenshot, .translateSelection]
+    private func refreshGlobals() {
+        globalDefaults = globals.allSatisfy { KeyboardShortcuts.getShortcut(for: $0) == $0.initialShortcut }
+    }
+    private func resetKeys() {
+        stop()
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        KeyboardShortcuts.reset(globals)
+        for feature in Feature.allCases {
+            UserDefaults.standard.removeObject(forKey: "capture.key." + feature.rawValue)
+        }
+        store.resetAll()
+        keys = Feature.allCases.map(\.rawValue)
+        refreshGlobals()
+    }
     private let pairs: [[Feature]] = [
         [.ocr, .translate], [.redact, .palette], [.pin, .scroll], [.record, .edit],
     ]
     var body: some View {
         Form {
-            Section("全局快捷键") {
-                LabeledContent("截图 / 录屏") { KeyboardShortcuts.Recorder(for: .screenshot) }
-                LabeledContent("划词翻译") { KeyboardShortcuts.Recorder(for: .translateSelection) }
+            Section {
+                LabeledContent("截图 / 录屏") { GlobalShortcutField(name: .screenshot, changed: refreshGlobals) }
+                LabeledContent("划词翻译") { GlobalShortcutField(name: .translateSelection, changed: refreshGlobals) }
+            } header: {
+                HStack {
+                    Text("全局快捷键")
+                    Spacer()
+                    Button("恢复默认", action: resetKeys).buttonStyle(.link).font(.callout)
+                        .disabled(globalDefaults && !store.hasCustomShortcuts && keys == Feature.allCases.map(\.rawValue))
+                        .accessibilityLabel("恢复全部默认快捷键")
+                }
             }
             Section {
                 ForEach(pairs.indices, id: \.self) { i in
@@ -91,34 +116,23 @@ struct FeatureSettings: View {
                     }
                 }
             } header: {
-                HStack {
-                    Text("截图功能键")
-                    Spacer()
-                    Button("恢复默认") {
-                        stop()
-                        for feature in Feature.allCases {
-                            UserDefaults.standard.removeObject(forKey: "capture.key." + feature.rawValue)
-                            if let action = feature.editorAction { store.reset(action) }
-                        }
-                        keys = Feature.allCases.map(\.rawValue)
-                    }.buttonStyle(.link).font(.callout)
-                        .disabled(keys == Feature.allCases.map(\.rawValue))
-                        .accessibilityLabel("恢复默认截图功能键")
-                }
+                Text("截图功能键")
             } footer: {
                 if let message {
                     Text(message).foregroundStyle(.orange)
                 } else if listening != nil {
-                    Text("按字母或数字，Esc 取消")
+                    Text("按键替换，⌫ 清空，Esc 取消")
                 }
             }
         }
-        .frame(height: 444)
+        .frame(height: 424)
+        .onAppear { refreshGlobals() }
         .onDisappear { stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
     }
     func cell(_ feature: Feature) -> some View {
         let active = listening == feature
+        let key = keys[Feature.allCases.firstIndex(of: feature)!].uppercased()
         return HStack {
             Image(systemName: feature.icon).frame(width: 20).foregroundStyle(.secondary)
             Text(feature.compactTitle)
@@ -126,13 +140,13 @@ struct FeatureSettings: View {
             Button {
                 if active { stop() } else { begin(feature) }
             } label: {
-                Text(active ? "…" : (keys[Feature.allCases.firstIndex(of: feature)!]).uppercased())
+                Text(active ? "…" : (key.isEmpty ? "—" : key))
                     .font(.system(size: 13, weight: .semibold, design: .rounded)).frame(width: 38, height: 23)
             }.buttonStyle(.bordered).tint(active ? Color.accentColor : nil)
                 .accessibilityLabel(feature.title)
-                .accessibilityValue(active ? "等待输入" : feature.key.uppercased())
-                .accessibilityHint(active ? "按字母或数字，Esc 取消" : "修改快捷键")
-                .help("修改" + feature.title + "快捷键")
+                .accessibilityValue(active ? "等待输入" : (key.isEmpty ? "未设置" : key))
+                .accessibilityHint("按键替换，⌫ 清空，Esc 取消")
+                .help("按新键替换，⌫ 清空，Esc 取消")
         }.frame(maxWidth: .infinity)
     }
     func begin(_ feature: Feature) {
@@ -143,6 +157,7 @@ struct FeatureSettings: View {
                 stop()
                 return event
             }
+            if event.isARepeat { return nil }
             if event.keyCode == 53 {
                 stop()
                 return nil
@@ -150,6 +165,10 @@ struct FeatureSettings: View {
             guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
                 stop()
                 return event
+            }
+            if event.keyCode == 51 || event.keyCode == 117 {
+                assign("", to: feature)
+                return nil
             }
             guard let key = event.charactersIgnoringModifiers?.lowercased(), key.count == 1,
                 "abcdefghijklmnopqrstuvwxyz0123456789".contains(key)
@@ -165,17 +184,19 @@ struct FeatureSettings: View {
                 message = "已用于" + tool
                 return nil
             }
-            if let action = feature.editorAction,
-                let conflict = store.setCombo(ShortcutCombo(key: key), for: action)
-            {
-                message = "已用于" + conflict.title
-                return nil
-            }
-            keys[Feature.allCases.firstIndex(of: feature)!] = key
-            UserDefaults.standard.set(key, forKey: "capture.key." + feature.rawValue)
-            stop()
+            assign(key, to: feature)
             return nil
         }
+    }
+    private func assign(_ key: String, to feature: Feature) {
+        if let action = feature.editorAction,
+           let conflict = store.setCombo(ShortcutCombo(key: key), for: action) {
+            message = "已用于" + conflict.title
+            return
+        }
+        keys[Feature.allCases.firstIndex(of: feature)!] = key
+        UserDefaults.standard.set(key, forKey: "capture.key." + feature.rawValue)
+        stop()
     }
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -328,7 +349,14 @@ final class Pin: NSImageView {
 }
 
 struct Palette: Sendable {
-    var r: Int, g: Int, b: Int, count: Int
+    let r: Int, g: Int, b: Int
+    var percent: Float?
+    var share: String {
+        guard let percent else { return "取样" }
+        let n = Int((percent * 10).rounded())
+        if n == 0 { return "<0.1%" }
+        return n % 10 == 0 ? "\(n / 10)%" : "\(n / 10).\(n % 10)%"
+    }
     var hex: String { String(format: "#%02X%02X%02X", r, g, b) }
     var color: Color { Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255) }
     func string(_ mode: Int) -> String {
@@ -345,46 +373,119 @@ struct Palette: Sendable {
         let hue = delta == 0 ? 0 : hi == x ? (y - z) / delta : hi == y ? (z - x) / delta + 2 : (x - y) / delta + 4
         return String(format: "hsl(%d, %.0f%%, %.0f%%)", (Int((hue * 60).rounded()) + 360) % 360, s * 100, l * 100)
     }
+    private static let linear: [Float] = (0..<256).map {
+        let x = Float($0) / 255
+        return x <= 0.04045 ? x / 12.92 : powf((x + 0.055) / 1.055, 2.4)
+    }
+
+    private var oklab: SIMD3<Float> {
+        let rgb = SIMD3(Self.linear[r], Self.linear[g], Self.linear[b])
+        let l = cbrtf(dot(rgb, SIMD3(0.41222146, 0.53633255, 0.051445995)))
+        let m = cbrtf(dot(rgb, SIMD3(0.2119035, 0.6806995, 0.10739696)))
+        let s = cbrtf(dot(rgb, SIMD3(0.08830246, 0.28171885, 0.6299787)))
+        let v = SIMD3(l, m, s)
+        return SIMD3(dot(v, SIMD3(0.21045426, 0.7936178, -0.004072047)),
+                     dot(v, SIMD3(1.9779985, -2.4285922, 0.4505937)),
+                     dot(v, SIMD3(0.025904037, 0.78277177, -0.80867577)))
+    }
+
+    private static func axis(_ size: Int, budget: Int) -> Int {
+        if size <= budget { return size }
+        for count in stride(from: budget, through: 1, by: -1) {
+            var a = size, b = count
+            while b > 0 { (a, b) = (b, a % b) }
+            if a == 1 { return count }
+        }
+        return 1
+    }
+
+    /// Match Windows' bounded sampling grid and coverage-weighted OKLab
+    /// clustering. Pick a real pixel, not a synthetic average of the cluster.
     static func samples(_ image: CGImage) -> [Palette] {
-        let w = min(160, image.width)
-        let h = min(160, image.height)
-        guard
-            let ctx = CGContext(
-                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-            let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self)
-        else { return [] }
+        let budget = 65_536
+        let nx = Int(sqrt(Double(budget) * Double(image.width) / Double(image.height)))
+        let w = axis(image.width, budget: min(budget, max(1, nx)))
+        let h = axis(image.height, budget: budget / w)
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return [] }
+        ctx.interpolationQuality = .none
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        var bins: [Int: Palette] = [:]
+        var bins: [Int: (color: Palette, weight: Float)] = [:]
+        var total: Float = 0
         for i in stride(from: 0, to: w * h * 4, by: 4) {
             let a = Int(bytes[i + 3])
-            if a == 0 { continue }
-            let r = Int(bytes[i]) * 255 / a
-            let g = Int(bytes[i + 1]) * 255 / a
-            let b = Int(bytes[i + 2]) * 255 / a
-            let k = (r / 24) * 256 + (g / 24) * 16 + b / 24
-            var p = bins[k] ?? Palette(r: 0, g: 0, b: 0, count: 0)
-            p.r += r
-            p.g += g
-            p.b += b
-            p.count += 1
-            bins[k] = p
+            guard a != 0 else { continue }
+            func channel(_ offset: Int) -> Int { min(255, (Int(bytes[i + offset]) * 255 + a / 2) / a) }
+            let r = channel(0), g = channel(1), b = channel(2)
+            let color = Palette(r: r, g: g, b: b)
+            if w * h == 1 { return [Palette(r: r, g: g, b: b, percent: 100)] }
+            let bin = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
+            bins[bin, default: (color, 0)].weight += Float(a)
+            total += Float(a)
         }
-        return bins.values.sorted { $0.count > $1.count }.prefix(6).map { p in
-            Palette(
-                r: p.r / p.count, g: p.g / p.count, b: p.b / p.count,
-                count: Int((100 * Double(p.count) / Double(w * h)).rounded()))
+        let points = bins.keys.sorted().map { key in
+            let bin = bins[key]!
+            return (rgb: bin.color, weight: bin.weight, lab: bin.color.oklab)
+        }
+        guard let first = points.reversed().max(by: { $0.weight < $1.weight }) else { return [] }
+        var centers = [first.lab]
+        var distances = [Float](repeating: .infinity, count: points.count)
+        while centers.count < 6 {
+            let last = centers.last!
+            var best: Float = 0
+            var next: SIMD3<Float>?
+            for i in points.indices {
+                distances[i] = min(distances[i], simd_distance_squared(last, points[i].lab))
+                let score = distances[i] * sqrtf(points[i].weight)
+                if distances[i] > 0.0625 * 0.0625 && score > best {
+                    best = score
+                    next = points[i].lab
+                }
+            }
+            guard let next else { break }
+            centers.append(next)
+        }
+        func nearest(_ lab: SIMD3<Float>) -> (Int, Float) {
+            var index = 0, best = Float.infinity
+            for i in centers.indices {
+                let d = simd_distance_squared(lab, centers[i])
+                if d < best { index = i; best = d }
+            }
+            return (index, best)
+        }
+        for _ in 0..<4 {
+            var sums = [SIMD4<Float>](repeating: .zero, count: centers.count)
+            for p in points { sums[nearest(p.lab).0] += SIMD4(p.lab, 1) * p.weight }
+            let previous = centers
+            centers.removeAll(keepingCapacity: true)
+            for sum in sums where sum.w > 0 {
+                let c = SIMD3(sum.x, sum.y, sum.z) / sum.w
+                if centers.allSatisfy({ simd_distance_squared(c, $0) > 0.045 * 0.045 }) { centers.append(c) }
+            }
+            if previous == centers { break }
+        }
+        var rows = centers.map { _ in (weight: Float(0), best: Float.infinity, color: first.rgb) }
+        for p in points {
+            let (i, d) = nearest(p.lab)
+            rows[i].weight += p.weight
+            if d < rows[i].best { rows[i].best = d; rows[i].color = p.rgb }
+        }
+        return rows.filter { $0.weight > 0 }.sorted { $0.weight > $1.weight }.map { row in
+            var p = row.color
+            p.percent = row.weight * 100 / total
+            return p
         }
     }
 }
 
-@MainActor final class PaletteSelection: ObservableObject {
+@MainActor @Observable final class PaletteSelection {
     private let image: CGImage
-    @Published var colors: [Palette]
-    @Published var mode = 0
-    @Published var index = 0
-    @Published var message = ""
+    var colors: [Palette]
+    var mode = 0
+    var index = 0
+    var copied: String?
+    var picking = false
 
     init(_ image: CGImage) {
         self.image = image
@@ -392,18 +493,19 @@ struct Palette: Sendable {
     }
 
     func sample(x: CGFloat, y: CGFloat) {
+        picking = false
         let px = max(0, min(image.width - 1, Int(x * CGFloat(image.width))))
         let py = max(0, min(image.height - 1, Int(y * CGFloat(image.height))))
         guard let pixel = image.cropping(to: CGRect(x: px, y: py, width: 1, height: 1)),
               var p = Palette.samples(pixel).first else { return }
-        p.count = -1
-        colors = [p] + colors.filter { $0.count >= 0 }
+        p.percent = nil
+        colors = [p] + colors.filter { $0.percent != nil }
         index = 0
-        message = "已取样"
+        copied = nil
     }
 
     func move(_ direction: MoveCommandDirection) {
-        message = ""
+        copied = nil
         switch direction {
         case .left: mode = (mode + 2) % 3
         case .right: mode = (mode + 1) % 3
@@ -415,62 +517,93 @@ struct Palette: Sendable {
 
     func copy() {
         guard colors.indices.contains(index) else { return }
-        copyText(colors[index].string(mode))
-        message = "已复制 " + colors[index].string(mode)
+        let value = colors[index].string(mode)
+        copyText(value)
+        copied = value
     }
 }
 
 struct PaletteView: View {
-    @ObservedObject var model: PaletteSelection
-    var useInk: (() -> Void)? = nil
+    @Bindable var model: PaletteSelection
+    var useInk: ((Palette) -> Void)? = nil
+    var pick: (() -> Void)? = nil
     let close: () -> Void
 
+    @State private var hovered: Int?
+    private static let rowHeight: CGFloat = 32
+
     var body: some View {
-        VStack(spacing: 6) {
-            ResultHeader(title: "取色", symbol: "eyedropper", close: close)
+        VStack(spacing: 8) {
+            ResultHeader(title: "图片主色", symbol: "paintpalette", pick: pick, close: close)
             Picker("格式", selection: $model.mode) {
                 Text("HEX").tag(0)
                 Text("RGB").tag(1)
                 Text("HSL").tag(2)
-            }.pickerStyle(.segmented).labelsHidden()
-            ScrollView {
-                VStack(spacing: 1) {
-                    ForEach(model.colors.indices, id: \.self) { i in
-                        let p = model.colors[i]
-                        HStack(spacing: 4) {
-                            Button {
-                                model.index = i
-                                model.copy()
-                            } label: {
-                                HStack {
-                                    Circle().fill(p.color).frame(width: 19, height: 19)
-                                        .overlay(Circle().stroke(.secondary.opacity(0.3)))
-                                    Text(p.string(model.mode)).monospaced().lineLimit(1)
-                                    Spacer()
-                                    Text(p.count < 0 ? "取样" : "\(p.count)%").foregroundStyle(.secondary)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain).help("复制色值")
-                            if let useInk {
-                                Button("用作画笔颜色", systemImage: "pencil") {
-                                    AppDelegate.documentState?.inkColor = .sampled(p.r * 65536 + p.g * 256 + p.b)
-                                    AppDelegate.documentState?.tool = .pen
-                                    useInk()
-                                }.labelStyle(.iconOnly).buttonStyle(ToolButtonStyle(side: 28)).help("用作画笔颜色")
-                            }
-                        }.padding(.horizontal, 8).frame(height: 32)
-                            .background(model.index == i ? Color.accentColor.opacity(0.16) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 9))
+            }
+            .pickerStyle(.segmented).labelsHidden()
+            .onChange(of: model.mode) { model.copied = nil }
+            if model.colors.isEmpty {
+                Text("未找到可见颜色").foregroundStyle(.secondary).padding(.vertical)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.colors.indices, id: \.self) { i in
+                            row(model.colors[i], at: i)
+                        }
                     }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: CGFloat(model.colors.count) * Self.rowHeight)
             }
-            HStack {
-                Text(model.message).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                Spacer()
-                Button("复制色值", action: model.copy).keyboardShortcut(.defaultAction)
+        }
+        .padding(12)
+        .floatingGlassRoundedRect(cornerRadius: 20)
+        .focusable().onMoveCommand { model.move($0) }
+        .onKeyPress(.return) { model.copy(); return .handled }
+        .task(id: model.copied) {
+            guard model.copied != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.3)); model.copied = nil } catch {}
+        }
+    }
+
+    private func row(_ color: Palette, at index: Int) -> some View {
+        let selected = model.index == index
+        let value = color.string(model.mode)
+        return HStack(spacing: 2) {
+            Button {
+                model.index = index
+                model.copy()
+            } label: {
+                HStack(spacing: 8) {
+                    RoundedRectangle(cornerRadius: 5).fill(color.color).frame(width: 20, height: 20)
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.secondary.opacity(0.35), lineWidth: 0.5))
+                    Text(value).font(.system(.callout, design: .monospaced))
+                        .lineLimit(1).minimumScaleFactor(0.86)
+                    Spacer(minLength: 2)
+                    if selected, model.copied == value {
+                        Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel("已复制")
+                    } else {
+                        Text(color.share)
+                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(height: Self.rowHeight).contentShape(Rectangle())
             }
-        }.padding(12).floatingGlassRoundedRect(cornerRadius: 20)
-        .focusable().onMoveCommand { direction in
-            model.move(direction)
+            .buttonStyle(.plain)
+            .help("复制 " + value)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            if let useInk {
+                Button("用作画笔或箭头颜色", systemImage: "pencil") { useInk(color) }
+                    .labelStyle(.iconOnly).buttonStyle(ToolButtonStyle(side: 28))
+                    .help("用于画笔或箭头").accessibilityValue(value)
+            }
+        }
+        .padding(.leading, 8).padding(.trailing, useInk == nil ? 8 : 2)
+        .background(selected ? Color.accentColor.opacity(0.13) :
+                    Color.primary.opacity(hovered == index ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))
+        .onHover { inside in
+            if inside { hovered = index }
+            else if hovered == index { hovered = nil }
         }
     }
 }

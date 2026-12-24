@@ -34,6 +34,7 @@ final class InlineTranslation: ObservableObject {
     private var generation = 0
     fileprivate private(set) var sourceLanguage = ""
     private var cache: [Language: [String]] = [:]
+    private var pictures: [Language: VisionTranslation] = [:]
     @Published private(set) var target: Language?
     @Published private(set) var status = "正在识别…"
     @Published private(set) var needsDownload = false
@@ -74,6 +75,10 @@ final class InlineTranslation: ObservableObject {
         job = Task { [weak self] in
             guard let self else { return }
             do {
+                if service.sendsImage {
+                    try await translatePicture(language, token: token)
+                    return
+                }
                 if blocks.isEmpty {
                     let reading = try await Reading.recognize(source, table: false)
                     guard generation == token else { return }
@@ -99,13 +104,12 @@ final class InlineTranslation: ObservableObject {
                         guard !Task.isCancelled, self?.generation == token else { return }
                         self?.status = "等待服务响应…"
                     }
-                    let data = service.sendsImage ? ScreenshotOutput.pngData(source, scale: 1) : nil
                     let partial: TranslationService.Partial = { [weak self] text in
                         // A single paragraph has no numbered line boundary.
                         guard text.utf8.count >= 12 else { return }
                         self?.preview([text], done: 0, total: 1, token: token)
                     }
-                    values = try await service.translate(lines, target: destination.name, image: data,
+                    values = try await service.translate(lines, target: destination.name,
                         progress: progress(for: token), partial: lines.count == 1 ? partial : nil)
                 } else if #available(macOS 26, *) {
                     let from = Locale.Language(identifier: sourceLanguage)
@@ -134,6 +138,56 @@ final class InlineTranslation: ObservableObject {
                 guard generation == token, !Task.isCancelled else { return }
                 failed(error)
             }
+        }
+    }
+
+    // Start the model immediately. Local OCR supplies layout only and runs
+    // concurrently. No locally recognised text is included in this request.
+    private func translatePicture(_ language: Language?, token: Int) async throws {
+        let picture: VisionTranslation
+        if let language, let known = pictures[language] {
+            picture = known
+        } else {
+            status = "正在识图翻译…"
+            let preview: TranslationService.Partial = { [weak self] reply in
+                guard let self, generation == token, !blocks.isEmpty, blocks.count <= 128,
+                      reply.utf8.count < 32_768 else { return }
+                let partial = VisionTranslation(reply, complete: false)
+                guard partial.pairs.count > received else { return }
+                let matched = partial.aligned(to: blocks)
+                let count = matched.compactMap { $0 }.count
+                guard count > received else { return }
+                self.preview(zip(matched, blocks).map { $0 ?? $1.text }, done: count, total: blocks.count, token: token)
+            }
+            let image = source, service = self.service
+            async let translated = service.translatePicture(image, target: language?.name, partial: preview)
+            if blocks.isEmpty {
+                let local = try? await Reading.recognize(image, table: false)
+                guard token == generation, !Task.isCancelled else { return }
+                blocks = local?.translationBlocks ?? []
+            }
+            picture = try await translated
+        }
+        guard token == generation, !Task.isCancelled else { return }
+        let original = picture.pairs.map(\.source).joined(separator: "\n")
+        sourceLanguage = NLLanguageRecognizer.dominantLanguage(for: original)?.rawValue ?? "en"
+        let destination = language ?? (sourceLanguage.hasPrefix("zh") ? .english : .chinese)
+        target = destination
+        pictures[destination] = picture
+        let matches = picture.aligned(to: blocks)
+        let pairs = picture.pairs.map { ($0.source, $0.translation) }
+        guard matches.contains(where: { $0 != nil }) else {
+            stopPreview()
+            self.pairs = pairs
+            status = "请在列表查看译文"
+            return
+        }
+        let values = zip(matches, blocks).map { $0 ?? $1.text }
+        try await finish(values, destination: destination, token: token)
+        guard token == generation else { return }
+        self.pairs = pairs
+        if zip(matches, blocks).contains(where: { $0 == nil && $1.text.contains(where: \.isLetter) }) {
+            status = "部分译文见列表"
         }
     }
 

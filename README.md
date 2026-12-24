@@ -2,11 +2,11 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0.3
+# 猫猫藏藏 CatHide 2.0.4
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.3/CatHide-v2.0.3-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.3/CatHide-v2.0.3-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.4/CatHide-v2.0.4-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.4/CatHide-v2.0.4-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
@@ -34,7 +34,9 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 | 录屏 | `R` | 录整个屏幕、窗口或选区，结束后自动复制 MP4 文件 |
 | 精修 | `E` | 追加到编辑器，保留已有文件和可编辑标注 |
 
-`⌘Z` 撤销。贴图可以拖动，右键复制、另存或复位，双击或按 `Esc` 关闭。取色用 `↑↓` 选颜色，`←→` 切换 HEX、RGB、HSL，回车复制。
+`⌘Z` 撤销。贴图可拖动，右键复制、另存或复位，双击或按 `Esc` 关闭。
+
+按 `C` 查看主色，点吸管可暂时收起浮窗，再点图中任意位置取样。点色值复制，点铅笔用于标注。`↑↓` 选颜色，`←→` 切换 HEX、RGB、HSL，回车复制。
 
 ### 标注和局部擦除
 
@@ -62,10 +64,12 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 - **默认翻译**　哔哩哔哩 Index-Translate 免装语言包。识别在本机完成，仅发送待译文字。普通截图逐段显示译文，大图先显示进度。网关超时只重试该批一次。
 - **系统翻译**　在「设置 → 翻译」选 Apple 翻译。需要 macOS 15 或更高版本，首次使用可能需要下载语言包。
-- **已有模型服务**　可配置兼容 OpenAI Chat Completions 的接口，输入地址、密钥和模型名。支持流式响应和常规 JSON。密钥保存在钥匙串。远程接口使用 HTTPS，本机服务支持 localhost HTTP。
+- **自定义翻译**　在「设置 → 翻译」选择 DeepSeek 等服务，或选「自定义接口」填写兼容 OpenAI 的地址。用 `⌘V` 粘贴密钥，点模型框右侧箭头获取列表，也可手填。密钥按接口存入钥匙串。远程地址使用 HTTPS，本机支持 localhost HTTP。
 - **划词翻译**　选中文字，按 `⌃⌥D` 或你设置的快捷键。直接读取当前选区，不改动剪贴板。密码框不会取词。应用未提供选区时，可粘贴后按 `⌘↩`。
 
-欢迎页点「翻译」，或到「设置 → 翻译」切换服务。截图、精修和划词共用这个选择。升级会保留已选服务，失败时不会自动切换到其他服务。
+**AI 识图**默认关闭。打开后，可点「测试识图」发送随机六位数字图，读对才算通过。测试不覆盖原配置，点「保存」才生效。截图翻译会把图片交给所选模型一次识别并翻译，同时在本机定位文字，逐段回填。超长图分段发送。
+
+截图、精修和划词共用翻译服务。升级保留原选择，失败时不会自动改用其他服务。
 
 翻译完成后，回车复制译图，`⌘S` 保存，`E` 进入精修。在精修里也可以按 `T`，当前缩放不变。单页图片导出包含译文。要保留两份，点「精修译图」另建一张。批量导出和整份 PDF 不包含临时译文。
 
@@ -136,7 +140,7 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 | 撤销、重做、恢复原图 | `⌘Z`、`⇧⌘Z`、`⇧⌘K` |
 | 导出、批量导出、智能压缩 | `⌘S`、`⇧⌘S`、`⌥⌘S` |
 
-`⌘,` 打开设置。「快捷键」只列出两个全局快捷键和八个截图功能键。自动打码、识别、翻译、取色也会同步到精修。
+`⌘,` 打开「设置 → 快捷键」。点按键后直接输入新键，`⌫` 清空，`Esc` 取消。「恢复默认」一次重置全局和截图快捷键。自动打码、识别、翻译和取色也会同步到精修。
 
 <img src="docs/screenshots/shortcuts.png" width="480" alt="快捷键设置中有两项全局快捷键和八个截图功能键">
 

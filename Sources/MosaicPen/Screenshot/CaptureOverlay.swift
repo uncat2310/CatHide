@@ -897,7 +897,7 @@ final class CaptureOverlayView: NSView {
             default: NSCursor.crosshair.set()
             }
         } else if let selection, selection.contains(p) {
-            if tool != nil {
+            if tool != nil || palette != nil {
                 NSCursor.crosshair.set()
             } else {
                 NSCursor.openHand.set()
@@ -910,7 +910,15 @@ final class CaptureOverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         let p = clamp(convert(event.locationInWindow, from: nil))
         guard !overToolbar(p) else { return }
-        if palette != nil { closePalette(); refresh(); return }
+        if let palette {
+            if let rect = selection, rect.contains(p), rect.width > 0, rect.height > 0 {
+                palette.rootView.model.sample(x: (p.x - rect.minX) / rect.width, y: (rect.maxY - p.y) / rect.height)
+                showPalette()
+            } else if palette.isHidden { showPalette() }
+            else { closePalette() }
+            refresh()
+            return
+        }
         guard !privacyLocked else { return }
         if let tool, let selection, handle(at: p) == nil {
             guard selection.contains(p) else { return }
@@ -1097,7 +1105,9 @@ final class CaptureOverlayView: NSView {
     /// leaves when there is none (as in Snipaste).
     override func rightMouseDown(with event: NSEvent) {
         guard !overToolbar(convert(event.locationInWindow, from: nil)) else { return }
-        if pendingArrow != nil {
+        if let palette {
+            if palette.isHidden { showPalette() } else { closePalette() }
+        } else if pendingArrow != nil {
             commitPendingArrow()
             redrawMarks()
         } else if arrowStart != nil {
@@ -1273,7 +1283,7 @@ final class CaptureOverlayView: NSView {
             return true
         }
         // Configurable capture actions have priority over the drawing keys.
-        if let feature = Feature.allCases.first(where: { $0.key == key }) {
+        if !key.isEmpty, let feature = Feature.allCases.first(where: { $0.key == key }) {
             if !event.isARepeat && !isDraggingAnything { launch(feature) }
             return true
         }
@@ -1335,7 +1345,11 @@ final class CaptureOverlayView: NSView {
             withoutAnimation { translatedLayer.contents = inline?.source }
             return
         case 53:  // Esc
-            if palette != nil { closePalette(); refresh(); return }
+            if let palette {
+                if palette.isHidden { showPalette() } else { closePalette() }
+                refresh()
+                return
+            }
             if inline != nil { endTranslation(); refresh(); return }
             session?.complete(image: nil, scale: frozen.scale, action: nil)
             return
@@ -1382,15 +1396,27 @@ final class CaptureOverlayView: NSView {
     }
 
     private func togglePalette(_ rect: CGRect) {
-        if palette != nil { closePalette(); return }
+        if let palette {
+            if palette.isHidden { showPalette() } else { closePalette() }
+            return
+        }
         setTool(nil)
         guard let source = renderSelection(rect) else { return }
-        let host = NSHostingView(rootView: PaletteView(model: PaletteSelection(source)) { [weak self] in
-            self?.closePalette()
-        })
+        let host = NSHostingView(rootView: PaletteView(model: PaletteSelection(source), pick: { [weak self] in
+            self?.palette?.isHidden = true
+            self?.window?.makeFirstResponder(self)
+        }, close: { [weak self] in self?.closePalette() }))
         host.sizingOptions = []
+        palette = host
+        addSubview(host)
+        showPalette()
+        toolbar.rootView.picking = true
+    }
+
+    private func showPalette() {
+        guard let host = palette, let rect = selection else { return }
         let area = bounds.insetBy(dx: 8, dy: 8)
-        let size = CGSize(width: 296, height: 306)
+        let size = CGSize(width: 296, height: 100 + 32 * max(2, host.rootView.model.colors.count))
         var box = ResultLayout.frame(near: rect, size: size, within: area)
         if box.intersects(toolbar.frame) {
             let above = toolbar.frame.maxY + 8
@@ -1399,9 +1425,7 @@ final class CaptureOverlayView: NSView {
             else if below >= area.minY { box.origin.y = below }
         }
         host.frame = box
-        addSubview(host)
-        palette = host
-        toolbar.rootView.picking = true
+        host.isHidden = false
     }
 
     private func startPrivacy(_ rect: CGRect) {
@@ -1759,11 +1783,11 @@ struct CaptureStrip: View {
         .buttonStyle(ToolButtonStyle(selected: active, primary: item == .copy, stopping: stopping,
                                         side: side, hovering: hover.item == item))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("captureStrip")) } action: { frame in
-            hover.targets[item] = .init(frame: frame, label: "\(label)   \(shortcut)")
+            hover.targets[item] = .init(frame: frame, label: shortcut.isEmpty ? label : "\(label)   \(shortcut)")
         }
         .disabled(disabled(item))
         .accessibilityLabel(label)
-        .accessibilityHint("快捷键 \(shortcut)")
+        .accessibilityHint(shortcut.isEmpty ? "" : "快捷键 \(shortcut)")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
@@ -1839,15 +1863,25 @@ struct SpanningPreview: View {
 
     var body: some View {
         VStack {
-            HStack {
-                Image(decorative: compare && tool == .translate ? image : output ?? draft ?? image, scale: scale)
-                    .resizable().scaledToFit()
-                if tool == .ocr {
-                    ReadingView(image: image, scale: scale, close: clear).frame(width: 336)
-                } else if let palette {
-                    PaletteView(model: palette, close: clear).frame(width: 304)
+            Image(decorative: compare && tool == .translate ? image : output ?? draft ?? image, scale: scale)
+                .resizable().scaledToFit()
+                .overlay {
+                    if let palette {
+                        GeometryReader { box in
+                            Color.clear.contentShape(Rectangle())
+                                .onTapGesture { p in
+                                    palette.sample(x: p.x / max(1, box.size.width), y: p.y / max(1, box.size.height))
+                                }
+                        }
+                    }
                 }
-            }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if tool == .ocr || palette != nil {
+                        ImageToolPanel(image: image, scale: scale, palette: palette, close: clear)
+                            .id(tool).padding(8)
+                    }
+                }
             if let translation {
                 EditorTranslationBar(model: translation, compare: compare, close: clear)
             }
@@ -1858,6 +1892,7 @@ struct SpanningPreview: View {
                 } else if tool != .translate {
                     ForEach([Feature.redact, .ocr, .translate, .palette], id: \.self) { f in
                         Button {
+                            if f == .palette, palette?.picking == true { palette?.picking = false; return }
                             if tool == f { clear(); return }
                             clear()
                             tool = f
@@ -1884,6 +1919,12 @@ struct SpanningPreview: View {
                 }.disabled((tool == .translate || tool == .redact) && output == nil)
             }.padding(10).floatingGlassCapsule()
         }.padding()
+        .overlay {
+            if let palette, palette.picking {
+                Button("返回取色面板") { palette.picking = false }
+                    .keyboardShortcut(.cancelAction).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .onDisappear { translation?.cancel() }
         .onKeyPress("\\", phases: [.down, .up]) { press in
             guard tool == .translate else { return .ignored }

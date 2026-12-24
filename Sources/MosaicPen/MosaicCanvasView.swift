@@ -1389,6 +1389,17 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if let sampler, event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+            switch event.keyCode {
+            case 53 where sampler.picking: sampler.picking = false; return
+            case 123: sampler.move(.left); return
+            case 124: sampler.move(.right); return
+            case 125: sampler.move(.down); return
+            case 126: sampler.move(.up); return
+            case 36, 76: sampler.copy(); return
+            default: break
+            }
+        }
         if event.keyCode == 53, state.translationID != nil {
             state.endTranslationPreview()
             return

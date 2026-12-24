@@ -660,6 +660,22 @@ final class MosaicCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testMultipleDisabledSharedShortcutsPersistUntilReset() throws {
+        let suite = "CatHideUnbound-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ShortcutStore(defaults: defaults)
+        let shared: [AppShortcutAction] = [.extractText, .translateImage, .autoDetect, .pickColors]
+        for action in shared {
+            XCTAssertNil(store.setCombo(ShortcutCombo(key: ""), for: action))
+        }
+        let reopened = ShortcutStore(defaults: defaults)
+        for action in shared { XCTAssertEqual(reopened.combo(for: action).key, "") }
+        reopened.resetAll()
+        for action in shared { XCTAssertEqual(reopened.combo(for: action), action.defaultCombo) }
+    }
+
+    @MainActor
     func testShortcutStorePersistenceConflictAndReset() throws {
         let suiteName = "CatHideShortcutTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

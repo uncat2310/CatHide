@@ -4,6 +4,8 @@ import MosaicCore
 import SwiftUI
 
 extension ShortcutCombo {
+    var hintSuffix: String { key.isEmpty ? "" : " (\(displayString))" }
+
     var keyEquivalent: KeyEquivalent {
         switch key {
         case "leftArrow": .leftArrow
@@ -34,8 +36,61 @@ extension ShortcutCombo {
 }
 
 extension View {
-    func applyShortcut(_ combo: ShortcutCombo) -> some View {
-        keyboardShortcut(combo.keyEquivalent, modifiers: combo.eventModifiers)
+    @ViewBuilder func applyShortcut(_ combo: ShortcutCombo) -> some View {
+        if combo.key.isEmpty { self }
+        else { keyboardShortcut(combo.keyEquivalent, modifiers: combo.eventModifiers) }
+    }
+}
+
+/// Use the library's recorder, including its system shortcut validation and
+/// keyboard navigation. Backspace clears the binding without a trailing control.
+struct GlobalShortcutField: NSViewRepresentable {
+    let name: KeyboardShortcuts.Name
+    var changed: () -> Void = {}
+
+    // RecorderCocoa implements Delete by calling cancelButtonCell.performClick.
+    // The standard button cannot be clicked when its rect is empty.
+    final class KeyCell: NSSearchFieldCell {
+        private final class ClearKey: NSButtonCell {
+            override func performClick(_ sender: Any?) {
+                guard let field = sender as? KeyboardShortcuts.RecorderCocoa,
+                      !field.stringValue.isEmpty else { return }
+                field.stringValue = ""
+                field.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+            }
+        }
+
+        private let clearKey = ClearKey()
+        override var cancelButtonCell: NSButtonCell? {
+            get { clearKey }
+            set { super.cancelButtonCell = nil }
+        }
+
+        override func cancelButtonRect(forBounds rect: NSRect) -> NSRect { .zero }
+    }
+
+    func makeNSView(context: Context) -> KeyboardShortcuts.RecorderCocoa {
+        let field = KeyboardShortcuts.RecorderCocoa(for: name) { _ in changed() }
+        let cell = KeyCell(textCell: field.stringValue)
+        cell.alignment = .center
+        cell.searchButtonCell = nil
+        cell.isEditable = true
+        cell.isBezeled = true
+        cell.bezelStyle = .roundedBezel
+        cell.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        cell.placeholderString = "未设置"
+        field.cell = cell
+        field.toolTip = "按新键替换，⌫ 清空，Esc 取消"
+        let other: KeyboardShortcuts.Name = name == .screenshot ? .translateSelection : .screenshot
+        field.validateShortcut = { value in
+            value == KeyboardShortcuts.getShortcut(for: other)
+                ? .disallow(reason: "已用于另一项快捷键") : .allow
+        }
+        return field
+    }
+
+    func updateNSView(_ field: KeyboardShortcuts.RecorderCocoa, context: Context) {
+        if field.shortcutName != name { field.shortcutName = name }
     }
 }
 

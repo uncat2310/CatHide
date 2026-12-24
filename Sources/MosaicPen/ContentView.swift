@@ -11,7 +11,6 @@ struct ContentView: View {
     @State private var translation: InlineTranslation?
     @State private var compactTools = false
     @State private var showCompressSheet = false
-    @State private var showExportChooser = false
     @Bindable var state: MosaicDocumentState
     var shortcutStore: ShortcutStore
     @AppStorage("catHide.suppressLaunchGuide") private var suppressLaunchGuide = true
@@ -76,6 +75,7 @@ struct ContentView: View {
     }
 
     private func toggleSideTool(_ feature: Feature) {
+        if feature == .palette, sampler?.picking == true { sampler?.picking = false; return }
         if sideTool == feature { closeSideTool(); return }
         guard state.busyMessage == nil, !state.isCropping, state.suggestions == nil else { return }
         state.endTranslationPreview()
@@ -85,17 +85,15 @@ struct ContentView: View {
         sideTool = feature
     }
 
-    @ViewBuilder private var editorSideTool: some View {
-        if let sideImage, let sideTool {
-            Group {
-                if sideTool == .ocr {
-                    ReadingView(image: sideImage, close: closeSideTool)
-                } else if let sampler {
-                    PaletteView(model: sampler, useInk: closeSideTool, close: closeSideTool)
-                }
-            }
-            .frame(width: 336)
-            .padding(.trailing, 12)
+    @ViewBuilder private var imageToolPanel: some View {
+        if let sideTool, let sideImage {
+            ImageToolPanel(image: sideImage, palette: sampler, useInk: { color in
+                state.inkColor = .sampled(color.r * 65536 + color.g * 256 + color.b)
+                if state.tool != .arrow { state.tool = .pen }
+                closeSideTool()
+            }, close: closeSideTool)
+            .id(sideTool)
+            .padding(.horizontal, 12)
             .padding(.top, 8)
             .padding(.bottom, showsExpandedFilmstrip ? 150 : 76)
         }
@@ -105,13 +103,11 @@ struct ContentView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .bottom) {
                 if state.hasImage {
-                    HStack(spacing: 0) {
-                        MosaicCanvasView(state: state, currentFitScale: $currentFitScale, isReading: $isReading, sampler: sampler)
-                            .clipped()
-                            .ignoresSafeArea(.container, edges: .top)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        editorSideTool
-                    }
+                    MosaicCanvasView(state: state, currentFitScale: $currentFitScale, isReading: $isReading, sampler: sampler)
+                        .clipped()
+                        .ignoresSafeArea(.container, edges: .top)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay { imageToolPanel }
                 } else {
                     emptyDropView
                         .ignoresSafeArea(.container, edges: .top)
@@ -239,7 +235,6 @@ struct ContentView: View {
     var body: some View {
         workspace
         .navigationTitle("")
-        .transparentWindowToolbar()
         .toolbar {
             if state.hasImage {
                 ToolbarItemGroup(placement: .navigation) {
@@ -269,28 +264,29 @@ struct ContentView: View {
                     .disabled(!state.canShareCurrentPage)
                     .help("复制图片 (\(shortcutStore.combo(for: .copyResult).displayString))")
 
-                    Button {
-                        showExportChooser = true
+                    Menu {
+                        Button(state.currentPDFPage == nil ? "导出图片…" : "导出 PDF…",
+                               systemImage: state.currentPDFPage == nil ? "photo" : "doc.richtext",
+                               action: saveImagePanel)
+                            .applyShortcut(shortcutStore.combo(for: .exportCurrent))
+                        if state.isMultiImageMode {
+                            Button(state.batchExportCount == 0 ? "批量导出…" : "批量导出（\(state.batchExportCount)）…",
+                                   systemImage: "square.stack", action: batchExportPanel)
+                                .applyShortcut(shortcutStore.combo(for: .batchExport))
+                                .disabled(state.batchExportCount == 0)
+                        }
+                        Button("智能压缩…", systemImage: "arrow.down.right.and.arrow.up.left") {
+                            showCompressSheet = true
+                        }
+                        .applyShortcut(shortcutStore.combo(for: .smartCompress))
                     } label: {
                         Image(systemName: "square.and.arrow.up")
-                            .offset(y: -1)
+                            .imageScale(.large)
                             .accessibilityLabel("导出")
                     }
+                    .menuIndicator(.hidden)
                     .disabled(!state.canShareCurrentPage)
                     .help("导出 (\(shortcutStore.combo(for: .exportCurrent).displayString))")
-                    .popover(isPresented: $showExportChooser, arrowEdge: .bottom) {
-                        ExportChooser(
-                            state: state,
-                            shortcutStore: shortcutStore,
-                            onPin: {
-                                showExportChooser = false
-                                if let image = state.renderFinalImage() { Feature.pin.open(image) }
-                            },
-                            onExport: { showExportChooser = false; saveImagePanel() },
-                            onBatch: { showExportChooser = false; batchExportPanel() },
-                            onCompress: { showExportChooser = false; showCompressSheet = true }
-                        )
-                    }
                     AppearanceToggleButton(state: state, appearanceRawValue: $appearanceRawValue)
                 }
 
@@ -343,7 +339,7 @@ struct ContentView: View {
                     .disabled(!state.canAutoDetect)
                     .help(state.suggestions != nil
                           ? "取消自动识别 (Esc)"
-                          : "识别隐私信息 (\(shortcutStore.combo(for: .autoDetect).displayString))")
+                          : "识别隐私信息" + shortcutStore.combo(for: .autoDetect).hintSuffix)
 
                     imageAction(.ocr)
                     imageAction(.translate)
@@ -498,7 +494,7 @@ struct ContentView: View {
     }
 
     private func imageAction(_ feature: Feature) -> some View {
-        let shortcut = feature.editorAction.map { " (\(shortcutStore.combo(for: $0).displayString))" } ?? ""
+        let shortcut = feature.editorAction.map { shortcutStore.combo(for: $0).hintSuffix } ?? ""
         return Button(feature.title, systemImage: feature.icon) {
             if feature == .translate { toggleTranslation(); return }
             if feature == .ocr || feature == .palette { toggleSideTool(feature); return }
@@ -559,7 +555,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 48)
-                .editorGlassCapsule()
+                .floatingGlassCapsule()
             }
 
             LiquidGlassZoomControl(
@@ -576,7 +572,7 @@ struct ContentView: View {
             )
             .padding(.horizontal, 6)
             .frame(height: state.translationID == nil ? 48 : 42)
-            .editorGlassCapsule()
+            .floatingGlassCapsule()
         }
         .transaction { if reduceMotion { $0.animation = nil } }
     }
@@ -703,7 +699,7 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .frame(minHeight: 36)
         .padding(.vertical, 6)
-        .editorGlassCapsule()
+        .floatingGlassCapsule()
         .transaction { if reduceMotion { $0.animation = nil } }
     }
 
