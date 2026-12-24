@@ -18,6 +18,24 @@ extension Notification.Name {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var documentState: MosaicDocumentState?
+    static weak var shortcuts: ShortcutStore?
+
+    // AppKit offers copy/paste to the field editor first, including secure fields.
+    // Only an unhandled command in the image window can reach the document.
+    private func acceptsImageCommand(_ action: AppShortcutAction) -> Bool {
+        guard let window = NSApp.keyWindow, Self.isMainWindow(window),
+              !(window.firstResponder is NSTextView), let state = Self.documentState,
+              !state.isEditingTextInput, Self.shortcuts?.combo(for: action) == action.defaultCombo else { return false }
+        return action == .pasteImage || state.canShareCurrentPage
+    }
+
+    @objc func paste(_ sender: Any?) {
+        if acceptsImageCommand(.pasteImage) { Self.documentState?.pasteFromPasteboard() }
+    }
+
+    @objc func copy(_ sender: Any?) {
+        if acceptsImageCommand(.copyResult) { Self.documentState?.copyToPasteboard() }
+    }
     static var pendingURLs: [URL] = []
     /// Screenshots sent to the editor before its window existed.
     static var pendingCaptures: [(CGImage, String, [MosaicStroke], Bool)] = []
@@ -251,6 +269,7 @@ struct CatHideApp: App {
                 .onAppear {
                     Self.applyAppearance(AppAppearance(rawValue: appearanceRawValue) ?? .system)
                     AppDelegate.documentState = state
+                    AppDelegate.shortcuts = shortcutStore
                     if !AppDelegate.pendingURLs.isEmpty {
                         let urls = AppDelegate.pendingURLs
                         AppDelegate.pendingURLs.removeAll()
@@ -354,18 +373,17 @@ struct CatHideApp: App {
                 .disabled(isActionDisabled(.redo, baseDisabled: !state.canRedo))
             }
 
-            CommandGroup(replacing: .pasteboard) {
-                Button("复制结果") {
-                    state.copyToPasteboard()
+            CommandGroup(after: .pasteboard) {
+                if shortcutStore.combo(for: .copyResult) != AppShortcutAction.copyResult.defaultCombo {
+                    Button("复制结果") { state.copyToPasteboard() }
+                        .applyShortcut(shortcutStore.combo(for: .copyResult))
+                        .disabled(isActionDisabled(.copyResult, baseDisabled: !state.canShareCurrentPage))
                 }
-                .applyShortcut(shortcutStore.combo(for: .copyResult))
-                .disabled(isActionDisabled(.copyResult, baseDisabled: !state.canShareCurrentPage))
-
-                Button("粘贴图片") {
-                    state.pasteFromPasteboard()
+                if shortcutStore.combo(for: .pasteImage) != AppShortcutAction.pasteImage.defaultCombo {
+                    Button("粘贴图片") { state.pasteFromPasteboard() }
+                        .applyShortcut(shortcutStore.combo(for: .pasteImage))
+                        .disabled(isActionDisabled(.pasteImage))
                 }
-                .applyShortcut(shortcutStore.combo(for: .pasteImage))
-                .disabled(isActionDisabled(.pasteImage))
 
                 Divider()
 

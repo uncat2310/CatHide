@@ -39,7 +39,7 @@ struct WelcomeView: View {
             GroupBox {
                 VStack(spacing: 9) {
                     LabeledContent("截图快捷键") {
-                        KeyboardShortcuts.Recorder(for: .screenshot)
+                        GlobalShortcutField(name: .screenshot)
                             .accessibilityLabel("截图与录屏快捷键")
                     }
                     Divider()
@@ -102,13 +102,15 @@ struct WelcomeView: View {
 
     private func tip(_ title: String, _ key: String) -> some View {
         HStack(spacing: 5) {
-            Text(key.uppercased()).font(.body.monospaced().weight(.semibold))
-                .frame(width: 20, height: 20)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+            if !key.isEmpty {
+                Text(key.uppercased()).font(.body.monospaced().weight(.semibold))
+                    .frame(width: 20, height: 20)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+            }
             Text(title)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("按 \(key.uppercased()) \(title)")
+        .accessibilityLabel(key.isEmpty ? title : "按 \(key.uppercased()) \(title)")
     }
 
     private func finish() {

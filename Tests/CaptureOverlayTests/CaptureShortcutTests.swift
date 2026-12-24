@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import ImageIO
+import KeyboardShortcuts
 import MosaicCore
 import SwiftUI
 import XCTest
@@ -55,6 +56,22 @@ private final class OverlayFixture {
 }
 
 final class CaptureShortcutTests: XCTestCase {
+    @MainActor func testBackspaceClearsGlobalShortcutWithoutAVisibleDeleteButton() throws {
+        _ = NSApplication.shared
+        var updates: [KeyboardShortcuts.Shortcut?] = []
+        let field = KeyboardShortcuts.RecorderCocoa(shortcut: .init(.f1)) { updates.append($0) }
+        let cell = GlobalShortcutField.KeyCell(textCell: field.stringValue)
+        field.cell = cell
+        XCTAssertTrue(cell.cancelButtonRect(forBounds: field.bounds).isEmpty)
+        XCTAssertFalse(field.stringValue.isEmpty)
+        // The recorder uses performClick for the Backspace/Delete event.
+        try XCTUnwrap(cell.cancelButtonCell).performClick(field)
+        XCTAssertEqual(updates, [nil])
+        XCTAssertTrue(field.stringValue.isEmpty)
+        cell.cancelButtonCell?.performClick(field)
+        XCTAssertEqual(updates, [nil])
+    }
+
     func testNewTranslationDefaultPreservesSavedChoices() throws {
         let domain = "CatHide.SelectionTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
@@ -154,6 +171,39 @@ final class CaptureShortcutTests: XCTestCase {
             output.draw(decoded, in: CGRect(x: 0, y: 0, width: w, height: h))
             XCTAssertEqual(memcmp(input, try XCTUnwrap(output.data), w * h * 4), 0)
         }
+    }
+
+    @MainActor func testPaletteCanHideSampleAndReturnWithoutClosingTheSelection() throws {
+        let overlay = try OverlayFixture { _, _, _, _ in XCTFail("Unexpected capture") }
+        defer { overlay.view.releaseImages() }
+        try overlay.drag(overlay.start, overlay.end)
+        try overlay.press("c", 8)
+        let panel = try XCTUnwrap(overlay.view.subviews.compactMap { $0 as? NSHostingView<PaletteView> }.first)
+        let hide = try XCTUnwrap(panel.rootView.pick)
+        hide()
+        XCTAssertTrue(panel.isHidden)
+        try overlay.view.mouseDown(with: overlay.mouse(.leftMouseDown, CGPoint(x: 415, y: 315)))
+        XCTAssertFalse(panel.isHidden)
+        XCTAssertNil(try XCTUnwrap(panel.rootView.model.colors.first).percent)
+        let esc = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: overlay.panel.windowNumber, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53))
+        hide()
+        overlay.view.keyDown(with: esc)
+        XCTAssertFalse(panel.isHidden)
+        overlay.view.keyDown(with: esc)
+        XCTAssertNil(panel.superview)
+        try overlay.press("b", 11)
+        XCTAssertEqual(overlay.activeTool, .pen)
+    }
+
+    @MainActor func testFloatingToolsStayReachableAfterResize() {
+        let room = CGSize(width: 680, height: 400)
+        XCTAssertEqual(ImageToolPanel.position(.zero, width: 300, height: 290, in: room), CGPoint(x: 380, y: 0))
+        XCTAssertEqual(ImageToolPanel.position(CGSize(width: -900, height: 700),
+                                              width: 300, height: 290, in: room), CGPoint(x: 0, y: 110))
+        XCTAssertEqual(ImageToolPanel.position(CGSize(width: -900, height: 700),
+                                              width: 800, height: 590, in: room), .zero)
     }
 
     @MainActor func testCaptureOwnsDrawingKeysBeforeAndDuringSelection() throws {

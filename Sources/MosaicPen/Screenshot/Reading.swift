@@ -224,23 +224,34 @@ struct ReadingView: View {
         status = "正在识别…"
         defer { busy = false; fit() }
         do {
-            var value = try await Reading.recognize(image, table: true)
+            // AI reads the selection directly while the local worker finds
+            // QR codes and checks the grid. Never upload a second time.
+            async let local = Reading.recognize(image, table: true)
+            var remote: [[String]]?
+            if service.sendsImage {
+                status = "正在识图…"
+                remote = try? await service.recognize(image)
+            }
             try Task.checkCancellation()
-            var plain = value.rows.isEmpty
+            var value: Reading
+            do { value = try await local }
+            catch {
+                guard remote != nil else { throw error }
+                value = Reading()
+            }
+            status = ""
+            if let rows = remote, rows.count >= value.rows.count,
+               (rows.first?.count ?? 0) >= (value.rows.first?.count ?? 0) {
+                value.rows = rows
+                value.review = [:]
+                value.provider = service.model
+                status = service.model
+            } else if service.sendsImage {
+                status = remote == nil ? "AI 识图失败，已用本机识别" : "已保留本机表格"
+            }
+            let plain = value.rows.isEmpty
                 ? value.lines.map(\.text).joined(separator: "\n")
                 : value.rows.map { $0.joined(separator: "\t") }.joined(separator: "\n")
-            status = ""
-            if service.sendsImage, let data = ScreenshotOutput.pngData(image, scale: scale) {
-                status = "正在识图…"
-                if let rows = try? await service.recognize(data), rows.count >= value.rows.count,
-                   (rows.first?.count ?? 0) >= (value.rows.first?.count ?? 0) {
-                    value.rows = rows
-                    value.review = [:]
-                    value.provider = service.model
-                    plain = rows.map { $0.joined(separator: "\t") }.joined(separator: "\n")
-                    status = service.model
-                } else { status = "已改用本机识别" }
-            }
             try Task.checkCancellation()
             text = plain
             target = language(for: text)

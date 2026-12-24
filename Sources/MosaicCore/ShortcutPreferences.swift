@@ -225,6 +225,7 @@ public final class ShortcutStore {
         for combo: ShortcutCombo,
         excluding action: AppShortcutAction
     ) -> AppShortcutAction? {
+        guard !combo.key.isEmpty else { return nil }
         for candidate in AppShortcutAction.allCases where candidate != action {
             if self.combo(for: candidate) == combo {
                 return candidate
