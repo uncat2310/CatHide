@@ -83,7 +83,7 @@ final class ScreenshotController {
         }
     }
 
-    private func finish(image: CGImage?, marks: [CapturePixelMark], scale: CGFloat, action: CaptureAction?) {
+    private func finish(image: CGImage?, marks: [MosaicStroke], scale: CGFloat, action: CaptureAction?) {
         session = nil
         defer { Self.returnFreedMemory() }
         guard let image, let action else {
@@ -108,20 +108,7 @@ final class ScreenshotController {
             save(image, scale: scale)
         case .edit:
             previousApp = nil
-            AppDelegate.openInEditor(image, fileName: ScreenshotOutput.defaultFileName(), strokes: marks.map(Self.stroke))
-        }
-    }
-
-    /// Overlay marks become ordinary editor strokes: undoable one by one, and hidden while
-    /// holding 对比原图.
-    private static func stroke(_ mark: CapturePixelMark) -> MosaicStroke {
-        switch mark.kind {
-        case .pen:
-            MosaicStroke(tool: .pen, diameter: mark.width, points: mark.points, color: .red)
-        case .arrow:
-            MosaicStroke(tool: .arrow, diameter: mark.width, points: mark.points, color: .red)
-        case .mosaic:
-            MosaicStroke(tool: .mosaic, diameter: mark.width, points: mark.points, effectStyle: .mosaic, granularity: .fine)
+            AppDelegate.openInEditor(image, fileName: ScreenshotOutput.defaultFileName(), strokes: marks)
         }
     }
 

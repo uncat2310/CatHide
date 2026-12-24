@@ -174,37 +174,26 @@ final class PDFExportAccessoryController: NSObject {
     }
 }
 
-/// Colour swatches and 细 / 中 / 粗 for the pen and arrow.
+/// The editor adds colours to the capture tools.
 struct InkControls: View {
     @Bindable var state: MosaicDocumentState
+    var compact = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        @Bindable var ink = state.ink
+        HStack(spacing: compact ? 5 : 6) {
             HStack(spacing: 0) {
                 ForEach(InkColor.allCases.contains(state.inkColor) ? InkColor.allCases : InkColor.allCases + [state.inkColor]) { color in
-                    InkSwatch(color: color, isSelected: state.inkColor == color) {
+                    InkSwatch(color: color, isSelected: state.inkColor == color, compact: compact) {
                         state.inkColor = color
                     }
                 }
             }
             .help("颜色")
 
-            Rectangle()
-                .fill(Color.primary.opacity(0.16))
-                .frame(width: 1, height: 16)
-
-            LiquidGlassSegmentedControl(
-                options: InkWidth.allCases,
-                selection: $state.inkWidth
-            ) { width in
-                HStack(spacing: 4) {
-                    Capsule()
-                        .frame(width: 12, height: width == .thin ? 1.5 : width == .medium ? 3 : 5)
-                    Text(width.title)
-                }
-            }
-            .frame(width: 150)
-            .help("线条粗细")
+            ToolDivider()
+            InkLineControls(pixels: $state.inkPixels, curved: $ink.curved,
+                            tool: state.tool, compact: compact, fixedEditorWidth: true)
         }
     }
 }
@@ -212,6 +201,7 @@ struct InkControls: View {
 private struct InkSwatch: View {
     let color: InkColor
     let isSelected: Bool
+    let compact: Bool
     let action: () -> Void
 
     var body: some View {
@@ -227,7 +217,7 @@ private struct InkSwatch: View {
                 )
                 .contentShape(Circle())
         }
-        .buttonStyle(ToolButtonStyle(side: 30))
+        .buttonStyle(ToolButtonStyle(side: compact ? 24 : 25))
         .accessibilityLabel(color.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .help(color.title)

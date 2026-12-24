@@ -18,7 +18,7 @@ enum CaptureAction {
 final class CaptureSession {
     /// `marks` are filled only for .edit: then `image` is the clean capture and the marks
     /// travel separately so the editor can still change them.
-    typealias Finish = (_ image: CGImage?, _ marks: [CapturePixelMark], _ scale: CGFloat, _ action: CaptureAction?)
+    typealias Finish = (_ image: CGImage?, _ marks: [MosaicStroke], _ scale: CGFloat, _ action: CaptureAction?)
         -> Void
 
     private var panels: [CapturePanel] = []
@@ -124,7 +124,7 @@ final class CaptureSession {
         complete(image: nil, marks: [], scale: 1, action: nil)
     }
 
-    func complete(image: CGImage?, marks: [CapturePixelMark] = [], scale: CGFloat, action: CaptureAction?) {
+    func complete(image: CGImage?, marks: [MosaicStroke] = [], scale: CGFloat, action: CaptureAction?) {
         guard !done else { return }
         done = true
         for view in views {
@@ -168,63 +168,29 @@ final class CapturePanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-/// Quick marks made right in the capture window, before copying.
-enum CaptureTool: CaseIterable {
-    case pen
-    case arrow
-    case mosaic
-    /// Removes whole marks it touches.
-    case eraser
+private extension MosaicStroke {
+    static func captureArrow(_ points: [CGPoint], width: CGFloat) -> Self {
+        MosaicStroke(tool: .arrow, diameter: width, points: points, color: .red)
+    }
+
+    var arrowPaths: (shaft: CGPath, head: CGPath, width: CGFloat) {
+        MosaicRenderer.arrowPaths(from: points[0], to: points[points.count - 1], width: diameter,
+                                  control: points.count == 3 ? points[1] : nil)
+    }
 }
 
-/// One mark, in the overlay's coordinates (points, bottom-left origin).
-enum CaptureMark {
-    case pen([NSPoint])
-    case arrow(from: NSPoint, to: NSPoint)
-    case mosaic([NSPoint])
-}
+private struct PlacingArrow {
+    var gesture: ArrowGesture
+    var width: CGFloat
 
-/// A mark handed to the editor, in the captured image's pixels (bottom-left origin), so it stays
-/// editable there and 对比原图 shows the clean capture.
-struct CapturePixelMark {
-    enum Kind { case pen, arrow, mosaic }
-    let kind: Kind
-    let points: [CGPoint]
-    /// Line width (or mosaic brush width) in pixels.
-    let width: CGFloat
+    mutating func mark(to target: CGPoint, in selection: CGRect) -> MosaicStroke? {
+        guard hypot(target.x - gesture.start.x, target.y - gesture.start.y) > 4 else { return nil }
+        return .captureArrow(gesture.points(to: target, inside: selection), width: width)
+    }
 }
 
 enum CaptureInk {
     static let color = NSColor(srgbRed: 1, green: 0.23, blue: 0.19, alpha: 1)
-    static let penWidth: CGFloat = 3
-    static let arrowWidth: CGFloat = 3
-    static let mosaicWidth: CGFloat = 30
-    static let mosaicBlock: CGFloat = 8
-    static let eraserRadius: CGFloat = 8
-
-    static func distance(_ p: NSPoint, toSegment a: NSPoint, _ b: NSPoint) -> CGFloat {
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let len2 = dx * dx + dy * dy
-        guard len2 > 0 else { return hypot(p.x - a.x, p.y - a.y) }
-        let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
-        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
-    }
-
-    /// Whether the eraser at `p` touches the mark.
-    static func hits(_ mark: CaptureMark, at p: NSPoint) -> Bool {
-        func nearLine(_ pts: [NSPoint], _ halfWidth: CGFloat) -> Bool {
-            let reach = eraserRadius + halfWidth
-            guard let first = pts.first else { return false }
-            if pts.count == 1 { return hypot(p.x - first.x, p.y - first.y) <= reach }
-            return zip(pts, pts.dropFirst()).contains { distance(p, toSegment: $0, $1) <= reach }
-        }
-        switch mark {
-        case .pen(let pts): return nearLine(pts, penWidth / 2)
-        case .mosaic(let pts): return nearLine(pts, mosaicWidth / 2)
-        case .arrow(let a, let b): return nearLine([a, b], arrowWidth * 2)
-        }
-    }
 
     static func polyline(_ points: [NSPoint]) -> CGPath {
         let path = CGMutablePath()
@@ -238,49 +204,6 @@ enum CaptureInk {
         return path
     }
 
-    /// Shaft (to stroke) and head (to fill) of an arrow.
-    static func arrowParts(from a: NSPoint, to b: NSPoint, width: CGFloat = arrowWidth) -> (
-        shaft: CGPath, head: CGPath
-    ) {
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let length = max(0.001, hypot(dx, dy))
-        let ux = dx / length
-        let uy = dy / length
-        let headLength = min(length, max(12, width * 5))
-        let headHalf = headLength * 0.5
-        let base = NSPoint(x: b.x - ux * headLength * 0.85, y: b.y - uy * headLength * 0.85)
-        let shaft = CGMutablePath()
-        shaft.move(to: a)
-        shaft.addLine(to: base)
-        let back = NSPoint(x: b.x - ux * headLength, y: b.y - uy * headLength)
-        let head = CGMutablePath()
-        head.move(to: b)
-        head.addLine(to: NSPoint(x: back.x - uy * headHalf, y: back.y + ux * headHalf))
-        head.addLine(to: base)
-        head.addLine(to: NSPoint(x: back.x + uy * headHalf, y: back.y - ux * headHalf))
-        head.closeSubpath()
-        return (shaft, head)
-    }
-
-    /// Mosaic by drawing the screen tiny and scaling it back up without smoothing. Plain
-    /// CoreGraphics on the CPU: no Core Image / GPU context, and the small copy is only a few KB.
-    static func pixellate(_ image: CGImage, block: CGFloat) -> CGImage? {
-        let block = max(2, block)
-        let w = max(1, Int((CGFloat(image.width) / block).rounded(.up)))
-        let h = max(1, Int((CGFloat(image.height) / block).rounded(.up)))
-        guard
-            let ctx = CGContext(
-                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-            )
-        else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        // Drawn back over the full screen with interpolation off, each pixel becomes a block.
-        return ctx.makeImage()
-    }
 }
 
 @MainActor
@@ -299,7 +222,7 @@ final class CaptureOverlayView: NSView {
         /// Drawing a pen or mosaic line.
         case drawing
         /// Dragging out an arrow, or (if the mouse barely moves) the first of two clicks.
-        case arrowing(start: NSPoint)
+        case arrowing(PlacingArrow)
         /// Wiping marks away.
         case erasing
     }
@@ -314,6 +237,7 @@ final class CaptureOverlayView: NSView {
             if selection != oldValue {
                 clickedWindow = nil
                 if inline != nil { endTranslation() }
+                if let selection { withoutAnimation { masks.resizeCover(to: selection) } }
             }
         }
     }
@@ -329,50 +253,43 @@ final class CaptureOverlayView: NSView {
     private var translationBar: NSHostingView<InlineTranslationBar>?
     private var translationList: NSHostingView<InlinePairList>?
     private var appleHost: NSView?
-    private var priorMarks: [CaptureMark] = []
-    private var priorHistory: [[CaptureMark]] = []
+    private var priorMarks: [MosaicStroke] = []
 
     private var drag: Drag = .none
 
-    private var tool: CaptureTool?
-    private var marks: [CaptureMark] = []
-    /// Earlier states of `marks`, for 撤销 (also brings back what the eraser removed).
-    private var history: [[CaptureMark]] = []
-    /// The eraser removed something in the current drag.
-    private var erasedInDrag = false
-    private var lastEraserPoint: NSPoint?
-    /// The line being drawn right now.
-    private var liveMark: CaptureMark?
+    private var tool: MosaicTool?
+    // One undo entry per gesture. Positions are in points until export.
+    private var marks: [MosaicStroke] = []
+    private var erased = StrokeErasures()
+    private var liveMark: MosaicStroke?
     /// Arrow by clicks: first point set, waiting for the second.
-    private var arrowStart: NSPoint?
+    private var arrowStart: PlacingArrow?
     /// Arrow by clicks: both points set, waiting for a right click (or any other action) to confirm.
-    private var pendingArrow: (NSPoint, NSPoint)?
+    private var pendingArrow: MosaicStroke?
+    private var penWidth: CGFloat { CGFloat(InkSettings.shared.pixels(for: .pen)) / frozen.scale }
+    private var arrowWidth: CGFloat { CGFloat(InkSettings.shared.pixels(for: .arrow)) / frozen.scale }
     private var pointer: NSPoint?
-    private var mosaicImageStorage: CGImage?
-    private var mosaicImage: CGImage? {
-        if mosaicImageStorage == nil {
-            let base = inline?.result ?? inline?.source ?? frozen.image
-            mosaicImageStorage = CaptureInk.pixellate(base, block: CaptureInk.mosaicBlock * frozen.scale)
-        }
-        return mosaicImageStorage
-    }
+    private let masks = CaptureMasks()
 
     /// Holds the layers; added first so the label and toolbar stay above it.
     private let canvas = PassthroughView()
     private let imageLayer = CALayer()
     private let marksLayer = CALayer()
     private let marksClip = CAShapeLayer()
-    private let mosaicLayer = CALayer()
-    private let mosaicMask = CAShapeLayer()
-    private let inkLayer = CAShapeLayer()
+    private let inkLayer = CALayer()
+    private var inkLayers: [CGFloat: CAShapeLayer] = [:]
     private let headLayer = CAShapeLayer()
     private let previewInk = CAShapeLayer()
     private let previewHead = CAShapeLayer()
     private let dimLayer = CAShapeLayer()
     private let borderLayer = CAShapeLayer()
     private let handleLayer = CAShapeLayer()
+    private let brushRing = CAShapeLayer()
+    private let brushEdge = CAShapeLayer()
     private let loupe = CaptureLoupe()
     private let sizeLabel = CaptureSizeLabel()
+    private var inkBar: NSHostingView<CaptureInkControls>?
+    private var inkWheel = InkWheel()
     private lazy var toolbar = CaptureToolbar(availableWidth: frozen.screen.frame.width) { [weak self] item in
         self?.toolbarTapped(item)
     }
@@ -387,33 +304,22 @@ final class CaptureOverlayView: NSView {
         imageLayer.contentsGravity = .resize
         imageLayer.magnificationFilter = .nearest
 
-        mosaicLayer.contentsGravity = .resize
-        mosaicLayer.magnificationFilter = .nearest
-        mosaicMask.fillColor = nil
-        mosaicMask.strokeColor = NSColor.black.cgColor
-        mosaicMask.lineWidth = CaptureInk.mosaicWidth
-        mosaicMask.lineCap = .round
-        mosaicMask.lineJoin = .round
-        mosaicLayer.mask = mosaicMask
-
-        for ink in [inkLayer, previewInk] {
-            ink.fillColor = nil
-            ink.strokeColor = CaptureInk.color.cgColor
-            ink.lineWidth = CaptureInk.penWidth
-            ink.lineCap = .round
-            ink.lineJoin = .round
-        }
+        previewInk.fillColor = nil
+        previewInk.strokeColor = CaptureInk.color.cgColor
+        previewInk.lineCap = .round
+        previewInk.lineJoin = .round
         for head in [headLayer, previewHead] {
             head.fillColor = CaptureInk.color.cgColor
             head.lineJoin = .round
         }
-        previewInk.opacity = 0.7
-        previewHead.opacity = 0.7
+        for shape in [previewInk, previewHead, headLayer] {
+            shape.contentsScale = frozen.scale
+        }
 
         marksClip.fillColor = NSColor.black.cgColor
         marksLayer.mask = marksClip
         privacyLayer.fillColor = CGColor(gray: 0, alpha: 1)
-        for sub in [mosaicLayer, inkLayer, headLayer, previewInk, previewHead, privacyLayer] {
+        for sub in [masks.layer, inkLayer, headLayer, previewInk, previewHead] {
             marksLayer.addSublayer(sub)
         }
 
@@ -425,8 +331,17 @@ final class CaptureOverlayView: NSView {
         handleLayer.fillColor = NSColor.white.cgColor
         handleLayer.strokeColor = NSColor.controlAccentColor.cgColor
         handleLayer.lineWidth = 1.2
+        for ring in [brushRing, brushEdge] {
+            ring.fillColor = nil
+            ring.contentsScale = frozen.scale
+        }
+        brushRing.lineWidth = 2
+        brushRing.strokeColor = NSColor.white.cgColor
+        brushEdge.lineWidth = 1
+        brushEdge.strokeColor = NSColor.black.cgColor
         canvas.wantsLayer = true
-        for sub in [imageLayer, translatedLayer, marksLayer, dimLayer, borderLayer, handleLayer] {
+        // Automatic redactions must never be opened by the eraser preview.
+        for sub in [imageLayer, translatedLayer, marksLayer, privacyLayer, dimLayer, borderLayer, handleLayer, brushRing, brushEdge] {
             canvas.layer?.addSublayer(sub)
         }
         addSubview(canvas)
@@ -449,8 +364,8 @@ final class CaptureOverlayView: NSView {
         canvas.frame = bounds
         withoutAnimation {
             for l in [
-                imageLayer, marksLayer, mosaicLayer, mosaicMask, inkLayer, headLayer, previewInk, previewHead,
-                privacyLayer, marksClip,
+                imageLayer, marksLayer, masks.layer, inkLayer, headLayer, previewInk, previewHead,
+                privacyLayer, marksClip, brushRing, brushEdge,
             ] {
                 l.frame = bounds
             }
@@ -479,11 +394,12 @@ final class CaptureOverlayView: NSView {
         trackingAreas.forEach(removeTrackingArea)
         toolbar.track(nil)
         toolbar.removeFromSuperview()
+        inkBar?.removeFromSuperview()
+        inkBar = nil
         withoutAnimation {
             imageLayer.contents = nil
-            mosaicLayer.contents = nil
+            masks.reset()
         }
-        mosaicImageStorage = nil
     }
 
     /// Sets the first frame's highlight from where the pointer is when the shortcut fires.
@@ -510,11 +426,6 @@ final class CaptureOverlayView: NSView {
         refresh()
     }
 
-    private func addMark(_ mark: CaptureMark) {
-        history.append(marks)
-        marks.append(mark)
-    }
-
     private func resetMarks() {
         closePalette()
         privacyTask?.cancel()
@@ -524,12 +435,13 @@ final class CaptureOverlayView: NSView {
         withoutAnimation { privacyLayer.path = nil }
         // End the preview first. Its saved annotations belong to the old selection.
         endTranslation()
-        history.removeAll()
+        erased = StrokeErasures()
         marks.removeAll()
         liveMark = nil
         arrowStart = nil
         pendingArrow = nil
         tool = nil
+        updateBrushRing(at: nil)
         redrawMarks()
     }
 
@@ -589,55 +501,95 @@ final class CaptureOverlayView: NSView {
     }
 
     private func redrawMarks() {
-        var all = marks
-        if let liveMark { all.append(liveMark) }
-        let mosaicPath = CGMutablePath()
-        let ink = CGMutablePath()
-        let heads = CGMutablePath()
-        for mark in all {
-            switch mark {
-            case .mosaic(let pts): mosaicPath.addPath(CaptureInk.polyline(pts))
-            case .pen(let pts): ink.addPath(CaptureInk.polyline(pts))
-            case .arrow(let a, let b):
-                let parts = CaptureInk.arrowParts(from: a, to: b)
-                ink.addPath(parts.shaft)
-                heads.addPath(parts.head)
-            }
+        var lines: [CGFloat: CGMutablePath] = [:]
+        func stroke(_ line: CGPath, width: CGFloat) {
+            if lines[width] == nil { lines[width] = CGMutablePath() }
+            lines[width]?.addPath(line)
         }
-        // Arrow being placed by clicks: a dot at the start, then a faint preview to the pointer.
-        let previewLine = CGMutablePath()
-        let previewHeads = CGMutablePath()
-        if let (a, b) = pendingArrow {
-            let parts = CaptureInk.arrowParts(from: a, to: b)
-            previewLine.addPath(parts.shaft)
-            previewHeads.addPath(parts.head)
-        } else if let a = arrowStart {
-            previewHeads.addEllipse(in: NSRect(x: a.x - 3, y: a.y - 3, width: 6, height: 6))
-            if let p = pointer, hypot(p.x - a.x, p.y - a.y) > 4 {
-                let parts = CaptureInk.arrowParts(from: a, to: p)
-                previewLine.addPath(parts.shaft)
-                previewHeads.addPath(parts.head)
+        let heads = CGMutablePath()
+        for (i, mark) in marks.enumerated() where mark.isAnnotation {
+            if let clipped = erased[i] {
+                heads.addPath(clipped)
+            } else if mark.tool == .pen {
+                stroke(CaptureInk.polyline(mark.points), width: mark.diameter)
+            } else {
+                let parts = mark.arrowPaths
+                stroke(parts.shaft, width: parts.width)
+                heads.addPath(erased.isEmpty ? parts.head : parts.head.normalized())
             }
         }
         withoutAnimation {
-            if inline != nil, let selection {
-                mosaicLayer.frame = selection
-                mosaicMask.frame = bounds.offsetBy(dx: -selection.minX, dy: -selection.minY)
-            } else {
-                mosaicLayer.frame = bounds
-                mosaicMask.frame = bounds
+            masks.update(marks, erased: erased, drawing: liveMark, selection: selection, scale: frozen.scale) {
+                if let inline { return inline.result ?? inline.source }
+                guard let rect = selection else { return nil }
+                // Never sample a hidden pixel into a neighbouring block or blur.
+                if privacyLayer.path != nil { return renderSelection(rect, withMarks: false) }
+                let s = frozen.scale
+                return frozen.image.cropping(to: CGRect(x: rect.minX * s, y: (bounds.maxY - rect.maxY) * s,
+                                                        width: rect.width * s, height: rect.height * s).integral)
             }
-            if !mosaicPath.isEmpty, mosaicLayer.contents == nil {
-                mosaicLayer.contents = mosaicImage
+            // One path per width keeps mixed marks cheap without re-stroking old ink.
+            for width in inkLayers.keys where lines[width] == nil {
+                inkLayers.removeValue(forKey: width)?.removeFromSuperlayer()
             }
-            mosaicMask.path = mosaicPath
-            inkLayer.path = ink
+            for (width, path) in lines {
+                let layer = inkLayers[width] ?? CAShapeLayer()
+                if layer.superlayer == nil {
+                    layer.fillColor = nil
+                    layer.strokeColor = CaptureInk.color.cgColor
+                    layer.lineCap = .round
+                    layer.lineJoin = .round
+                    layer.lineWidth = width
+                    layer.contentsScale = frozen.scale
+                    inkLayer.addSublayer(layer)
+                    inkLayers[width] = layer
+                }
+                layer.frame = bounds
+                layer.path = path
+            }
             headLayer.path = heads
-            previewInk.path = previewLine
-            previewHead.path = previewHeads
-            marksClip.path = selection.map { CGPath(rect: $0, transform: nil) }
+            updateEraserPreview()
         }
-        toolbar.canUndo = privacyAfter != nil || inline != nil || !history.isEmpty || pendingArrow != nil || arrowStart != nil
+        redrawInkPreview()
+        toolbar.canUndo = privacyAfter != nil || inline != nil || !marks.isEmpty || pendingArrow != nil || arrowStart != nil
+    }
+
+    /// Dragging updates just two paths. Committed strokes, the mosaic and the
+    /// clip mask only need rebuilding on a change to the underlying selection.
+    private func redrawInkPreview() {
+        var line: CGPath?
+        var width: CGFloat = 1
+        var head: CGPath?
+        var alpha: Float = 1
+        if let liveMark, liveMark.tool == .pen {
+            line = CaptureInk.polyline(liveMark.points)
+            width = liveMark.diameter
+        } else if let liveMark, liveMark.tool == .arrow {
+            let parts = liveMark.arrowPaths
+            (line, head, width) = (parts.shaft, parts.head, parts.width)
+        } else if arrowStart != nil || pendingArrow != nil {
+            alpha = 0.7
+            let outline = CGMutablePath()
+            var preview = pendingArrow
+            if var placing = arrowStart {
+                let a = placing.gesture.start
+                outline.addEllipse(in: NSRect(x: a.x - 3, y: a.y - 3, width: 6, height: 6))
+                if let pointer, let selection { preview = placing.mark(to: pointer, in: selection) }
+            }
+            if let parts = preview?.arrowPaths {
+                outline.addPath(parts.head)
+                line = parts.shaft
+                width = parts.width
+            }
+            head = outline
+        }
+        withoutAnimation {
+            previewInk.opacity = alpha
+            previewHead.opacity = alpha
+            previewInk.lineWidth = width
+            previewInk.path = line
+            previewHead.path = head
+        }
     }
 
     private func refresh() {
@@ -663,7 +615,7 @@ final class CaptureOverlayView: NSView {
             } else {
                 handleLayer.path = nil
             }
-            marksClip.path = selection.map { CGPath(rect: $0, transform: nil) }
+            updateEraserPreview()
         }
 
         if let shown {
@@ -697,18 +649,57 @@ final class CaptureOverlayView: NSView {
             toolbar.setFrameOrigin(origin)
             toolbar.isHidden = false
             positionTranslationBar(at: selection)
+            positionInkBar(at: selection)
         } else {
             translationBar?.isHidden = true
             translationList?.isHidden = true
             toolbar.isHidden = true
+            inkBar?.isHidden = true
         }
 
         // Toolbar moved above the selection: the size goes inside its top-left corner instead.
         if let shown, !toolbar.isHidden, !sizeLabel.isHidden,
             toolbar.frame.insetBy(dx: -2, dy: -2).intersects(sizeLabel.frame)
+            || (inkBar?.isHidden == false && inkBar?.frame.intersects(sizeLabel.frame) == true)
         {
             sizeLabel.setFrameOrigin(NSPoint(x: shown.minX + 6, y: shown.maxY - sizeLabel.frame.height - 6))
         }
+    }
+
+    /// Keep every primary action stationary when switching tools. The small row
+    /// opens away from the selection or beside the main strip at a display edge.
+    private func positionInkBar(at selection: NSRect) {
+        guard let tool, !privacyLocked, palette == nil else {
+            inkBar?.isHidden = true
+            return
+        }
+        if inkBar?.rootView.tool != tool {
+            inkBar?.removeFromSuperview()
+            let host = CaptureInkBar(rootView: CaptureInkControls(tool: tool) { [weak self] shape in
+                self?.updatePendingArrow(shape: shape)
+            })
+            host.setFrameSize(host.fittingSize)
+            addSubview(host)
+            inkBar = host
+        }
+        guard let bar = inkBar else { return }
+        let t = toolbar.frame
+        let screen = bounds.insetBy(dx: 4, dy: 4)
+        let size = bar.frame.size
+        let gap: CGFloat = 6
+        let below = CGPoint(x: t.minX, y: t.minY - gap - size.height)
+        let above = CGPoint(x: t.minX, y: t.maxY + gap)
+        let beside = CGPoint(x: t.minX - size.width - gap, y: t.midY - size.height / 2)
+        let right = CGPoint(x: t.maxX + gap, y: beside.y)
+        let away = t.midY < selection.midY ? below : above
+        let oppositeTop = CGPoint(x: t.minX, y: selection.maxY + gap)
+        let oppositeBottom = CGPoint(x: t.minX, y: selection.minY - size.height - gap)
+        let choices = [away, beside, right, above, below, oppositeTop, oppositeBottom]
+            .map { CGRect(origin: $0, size: size) }
+            .filter { screen.contains($0) && !t.intersects($0) }
+        let free = choices.first { !$0.intersects(selection) }
+        bar.setFrameOrigin((free ?? choices.first)?.origin ?? above)
+        bar.isHidden = false
     }
 
     private var isDraggingNewSelection: Bool {
@@ -749,38 +740,64 @@ final class CaptureOverlayView: NSView {
         }
     }
 
-    private func setTool(_ t: CaptureTool?) {
+    private func setTool(_ t: MosaicTool?) {
         commitPendingArrow()
         arrowStart = nil
+        inkWheel = InkWheel()
         tool = t
         redrawMarks()
         refresh()
         if let window { updateCursor(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
     }
 
+    // Only a two-click arrow is editable. Previously committed strokes keep
+    // the width and shape they were drawn with.
+    private func updatePendingArrow(shape: Bool? = nil) {
+        guard tool == .arrow, let selection else { return }
+        if var placing = arrowStart {
+            placing.width = arrowWidth
+            if let shape {
+                placing.gesture = ArrowGesture(start: placing.gesture.start, curved: shape)
+            }
+            arrowStart = placing
+        } else if let arrow = pendingArrow {
+            var points = arrow.points
+            if let shape, let tail = points.first, let tip = points.last {
+                var curve = ArrowGesture(start: tail, curved: shape)
+                points = curve.points(to: tip, inside: selection)
+            }
+            pendingArrow = .captureArrow(points, width: arrowWidth)
+        } else {
+            return
+        }
+        redrawInkPreview()
+    }
+
     private func commitPendingArrow() {
-        if let (a, b) = pendingArrow {
-            addMark(.arrow(from: a, to: b))
+        if let pending = pendingArrow {
+            marks.append(pending)
             pendingArrow = nil
         }
     }
 
     private func undo() {
-        // The eraser reserves an undo slot on mouse-down until mouse-up.
         guard !isDraggingAnything else { return }
         if pendingArrow != nil {
             pendingArrow = nil
         } else if arrowStart != nil {
             arrowStart = nil
-        } else if let depth = privacyAfter, history.count <= depth {
+        } else if let depth = privacyAfter, marks.count <= depth {
             privacyTask?.cancel()
             privacyTask = nil
             privacyStatus = nil
             privacyAfter = nil
-            withoutAnimation { privacyLayer.path = nil }
+            withoutAnimation {
+                privacyLayer.path = nil
+                masks.reset()
+            }
             refresh()
-        } else if let previous = history.popLast() {
-            marks = previous
+        } else if let last = marks.popLast() {
+            if last.tool == .eraser { erased = StrokeErasures(marks, includeMosaic: true) }
         } else if inline != nil {
             endTranslation()
             refresh()
@@ -788,13 +805,14 @@ final class CaptureOverlayView: NSView {
         redrawMarks()
     }
 
-    private func erase(at p: NSPoint) {
-        let before = marks.count
-        marks.removeAll { CaptureInk.hits($0, at: p) }
-        if marks.count != before {
-            erasedInDrag = true
-            redrawMarks()
+    // The live wipe only changes the existing clip mask. Build vector
+    // fragments once at mouse-up so fast swipes don't miss a line.
+    private func updateEraserPreview() {
+        var clip = selection.map { CGPath(rect: $0, transform: nil) }
+        if let liveMark, liveMark.tool == .eraser {
+            clip = clip?.subtracting(StrokeErasures.outline(liveMark))
         }
+        marksClip.path = clip
     }
 
     // MARK: - Mouse
@@ -809,6 +827,7 @@ final class CaptureOverlayView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         toolbar.track(nil)
+        updateBrushRing(at: nil)
         if selection == nil {
             hoverRect = nil
             refresh()
@@ -819,6 +838,7 @@ final class CaptureOverlayView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         session?.focus(self)
         if overToolbar(p) {
+            pointer = nil
             updateCursor(at: p)
             return
         }
@@ -833,19 +853,40 @@ final class CaptureOverlayView: NSView {
             }
         } else if arrowStart != nil, let selection {
             pointer = clamp(p, to: selection)
-            redrawMarks()
+            redrawInkPreview()
         }
         updateCursor(at: p)
     }
 
     private func overToolbar(_ point: NSPoint) -> Bool {
-        [toolbar, translationBar, translationList, palette].contains {
+        [toolbar, inkBar, translationBar, translationList, palette].contains {
             guard let view = $0, !view.isHidden else { return false }
             return view.frame.contains(point)
         }
     }
 
+    private func updateBrushRing(at p: NSPoint?) {
+        guard tool == .mosaic || tool == .eraser || brushRing.path != nil else { return }
+        withoutAnimation {
+            guard let p, let tool, tool == .mosaic || tool == .eraser,
+                  selection?.contains(p) == true, !overToolbar(p), !privacyLocked, palette == nil,
+                  handle(at: p) == nil || isMarking else {
+                brushRing.path = nil
+                brushEdge.path = nil
+                return
+            }
+            let d = CGFloat(InkSettings.shared.pixels(for: tool)) / frozen.scale
+            let path = d >= 4 ? CGPath(ellipseIn: CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d),
+                                       transform: nil) : nil
+            for ring in [brushRing, brushEdge] {
+                ring.lineDashPattern = tool == .eraser ? [4, 3] : nil
+                ring.path = path
+            }
+        }
+    }
+
     private func updateCursor(at p: NSPoint) {
+        updateBrushRing(at: p)
         toolbar.track(!toolbar.isHidden && toolbar.frame.contains(p) ? toolbar.convert(p, from: self) : nil)
         if overToolbar(p) {
             NSCursor.arrow.set()
@@ -877,30 +918,27 @@ final class CaptureOverlayView: NSView {
             switch tool {
             case .pen:
                 commitPendingArrow()
-                liveMark = .pen([q])
+                liveMark = MosaicStroke(tool: .pen, diameter: penWidth, points: [q], color: .red)
                 drag = .drawing
-            case .mosaic:
+            case .mosaic, .eraser:
                 commitPendingArrow()
-                liveMark = .mosaic([q])
-                drag = .drawing
-            case .eraser:
-                commitPendingArrow()
-                history.append(marks)
-                erasedInDrag = false
-                drag = .erasing
-                lastEraserPoint = q
-                erase(at: q)
+                let ink = InkSettings.shared
+                let effect = tool == .mosaic ? ink.quickEffect : nil
+                liveMark = MosaicStroke(tool: tool, diameter: CGFloat(ink.pixels(for: tool)) / frozen.scale,
+                                        points: [q], effectStyle: effect, granularity: effect == .solid ? .fine : .medium)
+                drag = tool == .eraser ? .erasing : .drawing
+                updateBrushRing(at: q)
+            case .rectangle:
+                return
             case .arrow:
-                if let a = arrowStart {
-                    // Second click: the arrow waits for a right click to confirm.
+                if var placing = arrowStart {
                     arrowStart = nil
-                    if hypot(q.x - a.x, q.y - a.y) > 4 {
-                        pendingArrow = (a, q)
-                    }
+                    pendingArrow = placing.mark(to: q, in: selection)
                     drag = .none
                 } else {
                     commitPendingArrow()
-                    drag = .arrowing(start: q)
+                    let curved = InkSettings.shared.curved != event.modifierFlags.contains(.shift)
+                    drag = .arrowing(PlacingArrow(gesture: ArrowGesture(start: q, curved: curved), width: arrowWidth))
                 }
             }
             redrawMarks()
@@ -923,39 +961,33 @@ final class CaptureOverlayView: NSView {
         refresh()
     }
 
+    private func appendPoint(_ point: CGPoint) {
+        guard let selection else { return }
+        let q = clamp(point, to: selection)
+        if liveMark?.points.last != q { liveMark?.points.append(q) }
+    }
+
     override func mouseDragged(with event: NSEvent) {
         let p = clamp(convert(event.locationInWindow, from: nil))
+        updateBrushRing(at: p)
         switch drag {
         case .drawing:
-            guard let selection else { return }
-            let q = clamp(p, to: selection)
-            switch liveMark {
-            case .pen(var pts):
-                pts.append(q)
-                liveMark = .pen(pts)
-            case .mosaic(var pts):
-                pts.append(q)
-                liveMark = .mosaic(pts)
-            default:
-                break
+            appendPoint(p)
+            if let liveMark, liveMark.tool == .mosaic {
+                withoutAnimation { masks.preview(liveMark) }
+            } else {
+                redrawInkPreview()
             }
-            redrawMarks()
             return
-        case .arrowing(let start):
+        case .arrowing(var placing):
             guard let selection else { return }
-            let q = clamp(p, to: selection)
-            liveMark = hypot(q.x - start.x, q.y - start.y) > 4 ? .arrow(from: start, to: q) : nil
-            redrawMarks()
+            liveMark = placing.mark(to: clamp(p, to: selection), in: selection)
+            drag = .arrowing(placing)
+            redrawInkPreview()
             return
         case .erasing:
-            // Check along the whole way the pointer went, not only where events landed.
-            let from = lastEraserPoint ?? p
-            let steps = max(1, Int(hypot(p.x - from.x, p.y - from.y) / 3))
-            for i in 1...steps {
-                let t = CGFloat(i) / CGFloat(steps)
-                erase(at: NSPoint(x: from.x + (p.x - from.x) * t, y: from.y + (p.y - from.y) * t))
-            }
-            lastEraserPoint = p
+            appendPoint(p)
+            withoutAnimation { updateEraserPreview() }
             return
         case .pending(let start):
             guard hypot(p.x - start.x, p.y - start.y) > 3 else { return }
@@ -1012,30 +1044,24 @@ final class CaptureOverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         if case .selecting = drag, session?.finishSpan() == true { return }
         let p = clamp(convert(event.locationInWindow, from: nil))
+        pointer = p
         switch drag {
-        case .erasing:
-            // Nothing was wiped: this drag is not an undo step.
-            if !erasedInDrag { _ = history.popLast() }
-            lastEraserPoint = nil
-            drag = .none
-            redrawMarks()
-            refresh()
-            return
-        case .drawing:
-            if let liveMark { addMark(liveMark) }
+        case .erasing, .drawing:
+            appendPoint(p)
+            if let liveMark, liveMark.tool != .eraser || erased.apply(liveMark, to: marks[...], includeMosaic: true) {
+                marks.append(liveMark)
+            }
             liveMark = nil
             drag = .none
             redrawMarks()
             refresh()
             return
-        case .arrowing(let start):
-            if case .arrow = liveMark, let liveMark {
-                // Dragged: the arrow is done.
-                addMark(liveMark)
+        case .arrowing(var placing):
+            if let selection, let arrow = placing.mark(to: clamp(p, to: selection), in: selection) {
+                marks.append(arrow)
             } else {
-                // A click: wait for the second point.
-                arrowStart = start
-                pointer = start
+                arrowStart = placing
+                pointer = placing.gesture.start
             }
             liveMark = nil
             drag = .none
@@ -1104,16 +1130,14 @@ final class CaptureOverlayView: NSView {
         // The OCR and optional image service only receive the marked pixels.
         // Keep the original undo chain intact when T or Esc removes the translation.
         priorMarks = marks
-        priorHistory = history
         marks = []
-        history = []
+        erased = StrokeErasures()
         let model = InlineTranslation(image: source) { [weak self] output in
             guard let self, let inline = self.inline else { return }
             self.translationList?.isHidden = true
             self.withoutAnimation {
                 self.translatedLayer.contents = inline.compare ? inline.source : (output ?? inline.source)
-                self.mosaicImageStorage = nil
-                self.mosaicLayer.contents = nil
+                self.masks.reset()
             }
             self.redrawMarks()
             self.window?.makeFirstResponder(self)
@@ -1123,6 +1147,8 @@ final class CaptureOverlayView: NSView {
             self.withoutAnimation { self.translatedLayer.contents = image ?? model.source }
         }
         inline = model
+        // Its base already contains the flattened marks.
+        redrawMarks()
         withoutAnimation {
             translatedLayer.frame = rect
             translatedLayer.contentsGravity = .resize
@@ -1211,46 +1237,88 @@ final class CaptureOverlayView: NSView {
         translationBar = nil
         toolbar.rootView.translating = false
         marks = priorMarks + marks
-        history = priorHistory + history.map { priorMarks + $0 }
+        erased = StrokeErasures(marks, includeMosaic: true)
         priorMarks = []
-        priorHistory = []
         withoutAnimation {
             translatedLayer.contents = nil
-            mosaicLayer.contents = nil
+            masks.reset()
         }
-        mosaicImageStorage = nil
         redrawMarks()
     }
 
     // MARK: - Keys
 
-    /// ⌘ shortcuts reach the app's menus before keyDown. The editor's menu has ⌘C (复制结果),
-    /// ⌘S (导出) and ⌘Z (撤销) too, and would act on the editor's picture instead of this
-    /// capture, so the overlay takes them first.
+    // AppKit asks about key equivalents before dispatching keyDown, and can
+    // ask again via NSWindow.keyDown. Never send an equivalent back to keyDown.
+    // Keep capture shortcuts local even when a selection isn't ready yet.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        // A foreground editor can also register single-letter menu commands.
-        // Consume the screenshot shortcuts before AppKit looks in that menu.
-        if flags.isEmpty, let letter = event.charactersIgnoringModifiers?.lowercased(),
-           Feature.allCases.contains(where: { $0.key == letter }) {
-            if !event.isARepeat { keyDown(with: event) }
+        handleCaptureShortcut(event) || super.performKeyEquivalent(with: event)
+    }
+
+    private func handleCaptureShortcut(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == .command {
+            switch key {
+            case "c": perform(.copy)
+            case "s": perform(.save)
+            case "z": undo()
+            default: return false
+            }
             return true
         }
-        guard flags == .command, let key = event.charactersIgnoringModifiers?.lowercased() else {
-            return super.performKeyEquivalent(with: event)
+        guard flags.isDisjoint(with: [.command, .option, .control]) else { return false }
+        if let step = widthStep(for: event) {
+            if canAdjustInk { adjustInk(step) }
+            return true
         }
+        // Configurable capture actions have priority over the drawing keys.
+        if let feature = Feature.allCases.first(where: { $0.key == key }) {
+            if !event.isARepeat && !isDraggingAnything { launch(feature) }
+            return true
+        }
+        let next: MosaicTool
         switch key {
-        case "c": perform(.copy)
-        case "s": perform(.save)
-        case "z": undo()
-        default: return super.performKeyEquivalent(with: event)
+        case "b": next = .pen
+        case "v": next = .arrow
+        case "m": next = .mosaic
+        case "x": next = .eraser
+        default: return false
+        }
+        if selection != nil, !isDraggingAnything, !privacyLocked, !event.isARepeat {
+            toolbarTapped(.tool(next))
         }
         return true
     }
 
+    private var canAdjustInk: Bool {
+        tool != nil && selection != nil && palette == nil && !isDraggingAnything && !privacyLocked
+    }
+
+    private func widthStep(for event: NSEvent) -> Int? {
+        let key = event.charactersIgnoringModifiers
+        if key == "[" || event.keyCode == 33 { return -1 }
+        if key == "]" || event.keyCode == 30 { return 1 }
+        return nil
+    }
+
+    private func adjustInk(_ step: Int) {
+        guard let tool, step != 0 else { return }
+        let settings = InkSettings.shared
+        settings.setPixels(settings.pixels(for: tool) + step, for: tool)
+        if let pointer { updateBrushRing(at: pointer) }
+        updatePendingArrow()
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        pointer = overToolbar(point) ? nil : point
+        guard canAdjustInk, selection?.contains(point) == true || inkBar?.frame.contains(point) == true
+                || toolbar.frame.contains(point) else { return }
+        adjustInk(inkWheel.step(event))
+    }
+
     override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
         if let colors = palette?.rootView.model {
             switch event.keyCode {
             case 123: colors.move(.left); return
@@ -1276,7 +1344,7 @@ final class CaptureOverlayView: NSView {
             return
         case 123, 124, 125, 126:  // Arrows nudge the selection; Shift moves 10 pt.
             guard privacyAfter == nil, var r = selection, marks.isEmpty else { return }
-            let step: CGFloat = flags.contains(.shift) ? 10 : 1 / frozen.scale
+            let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1 / frozen.scale
             switch event.keyCode {
             case 123: r.origin.x -= step
             case 124: r.origin.x += step
@@ -1291,40 +1359,7 @@ final class CaptureOverlayView: NSView {
         default:
             break
         }
-        if flags.contains(.command) {
-            switch chars {
-            case "c":
-                perform(.copy)
-                return
-            case "s":
-                perform(.save)
-                return
-            case "z":
-                undo()
-                return
-            default: break
-            }
-        } else if let feature = Feature.allCases.first(where: { $0.key == chars }) {
-            launch(feature)
-            return
-        } else if selection != nil {
-            switch chars {
-            case "b":
-                setTool(tool == .pen ? nil : .pen)
-                return
-            case "v":
-                setTool(tool == .arrow ? nil : .arrow)
-                return
-            case "m":
-                setTool(tool == .mosaic ? nil : .mosaic)
-                return
-            case "x":
-                setTool(tool == .eraser ? nil : .eraser)
-                return
-            default: break
-            }
-        }
-        super.keyDown(with: event)
+        if !handleCaptureShortcut(event) { super.keyDown(with: event) }
     }
 
     override func keyUp(with event: NSEvent) {
@@ -1373,7 +1408,7 @@ final class CaptureOverlayView: NSView {
         guard inline == nil, privacyTask == nil, privacyLayer.path == nil else { return }
         setTool(nil)
         guard let source = renderSelection(rect) else { return }
-        privacyAfter = history.count
+        privacyAfter = marks.count
         privacyStatus = "正在识别…  ⌘Z 取消"
         redrawMarks()
         refresh()
@@ -1394,7 +1429,11 @@ final class CaptureOverlayView: NSView {
                 path.addRect(CGRect(x: rect.minX + box.minX / s, y: rect.minY + box.minY / s,
                                     width: box.width / s, height: box.height / s))
             }
-            self.withoutAnimation { self.privacyLayer.path = path }
+            self.withoutAnimation {
+                self.privacyLayer.path = path
+                self.masks.reset()
+            }
+            self.redrawMarks()
             self.privacyStatus = "已打码 \(result.count) 处，请核对"
         }
     }
@@ -1452,6 +1491,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private func perform(_ action: CaptureAction) {
+        guard !isDraggingAnything else { return }
         guard !privacyLocked else { NSSound.beep(); return }
         // Never export an untranslated frame while a translation is pending or failed.
         if let inline, inline.result == nil { NSSound.beep(); return }
@@ -1470,17 +1510,12 @@ final class CaptureOverlayView: NSView {
         }
     }
 
-    private func pixelMarks(in rect: NSRect) -> [CapturePixelMark] {
+    private func pixelMarks(in rect: NSRect) -> [MosaicStroke] {
         let s = frozen.scale
         func px(_ p: NSPoint) -> CGPoint { CGPoint(x: (p.x - rect.minX) * s, y: (p.y - rect.minY) * s) }
         return marks.map { mark in
-            switch mark {
-            case .pen(let pts): CapturePixelMark(kind: .pen, points: pts.map(px), width: CaptureInk.penWidth * s)
-            case .arrow(let a, let b):
-                CapturePixelMark(kind: .arrow, points: [px(a), px(b)], width: CaptureInk.arrowWidth * s)
-            case .mosaic(let pts):
-                CapturePixelMark(kind: .mosaic, points: pts.map(px), width: CaptureInk.mosaicWidth * s)
-            }
+            MosaicStroke(tool: mark.tool, diameter: mark.diameter * s, points: mark.points.map(px),
+                         effectStyle: mark.effectStyle, granularity: mark.granularity, color: mark.color)
         }
     }
 
@@ -1522,44 +1557,14 @@ final class CaptureOverlayView: NSView {
         }
         guard withMarks else { return finish() }
 
-        let mosaicPath = CGMutablePath()
-        for case .mosaic(let pts) in marks {
-            mosaicPath.addPath(CaptureInk.polyline(pts))
-        }
-        if !mosaicPath.isEmpty, let mosaicImage {
-            ctx.saveGState()
-            ctx.addPath(mosaicPath)
-            ctx.setLineWidth(CaptureInk.mosaicWidth)
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-            ctx.replacePathWithStrokedPath()
-            ctx.clip()
-            ctx.draw(mosaicImage, in: inline == nil ? bounds : rect)
-            ctx.restoreGState()
-        }
-
+        masks.paint(in: ctx)
         ctx.interpolationQuality = .high
-        ctx.setStrokeColor(CaptureInk.color.cgColor)
-        ctx.setFillColor(CaptureInk.color.cgColor)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        for mark in marks {
-            switch mark {
-            case .pen(let pts):
-                ctx.setLineWidth(CaptureInk.penWidth)
-                ctx.addPath(CaptureInk.polyline(pts))
-                ctx.strokePath()
-            case .arrow(let a, let b):
-                let parts = CaptureInk.arrowParts(from: a, to: b)
-                ctx.setLineWidth(CaptureInk.arrowWidth)
-                ctx.addPath(parts.shaft)
-                ctx.strokePath()
-                ctx.addPath(parts.head)
-                ctx.fillPath()
-            case .mosaic:
-                break
-            }
+        ctx.saveGState()
+        ctx.scaleBy(x: 1 / s, y: 1 / s)
+        for i in marks.indices where marks[i].isAnnotation {
+            MosaicRenderer.drawAnnotation(marks[i], into: ctx, scale: s, visible: erased[i])
         }
+        ctx.restoreGState()
         return finish()
     }
 }
@@ -1590,13 +1595,19 @@ final class CaptureSizeLabel: NSView {
     }
 }
 
+private final class CaptureInkBar: NSHostingView<CaptureInkControls> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func cursorUpdate(with event: NSEvent) { NSCursor.arrow.set() }
+    override func rightMouseDown(with event: NSEvent) {}
+}
+
 final class CaptureToolbar: NSHostingView<CaptureStrip> {
     enum Item: Hashable {
-        case tool(CaptureTool)
+        case tool(MosaicTool)
         case feature(Feature)
         case undo, save, edit, cancel, copy
     }
-    var selectedTool: CaptureTool? { didSet { if oldValue != selectedTool { rootView.selected = selectedTool } } }
+    var selectedTool: MosaicTool? { didSet { if oldValue != selectedTool { rootView.selected = selectedTool } } }
     var canUndo = false { didSet { if oldValue != canUndo { rootView.canUndo = canUndo } } }
 
     convenience init(availableWidth: CGFloat, onTap: @escaping (Item) -> Void) {
@@ -1629,10 +1640,16 @@ final class CaptureToolbar: NSHostingView<CaptureStrip> {
             hint.text = hit.key == .undo && !canUndo ? "暂无可撤销的标注" : hit.value.label
             hint.sizeToFit()
             let x = frame.minX + hit.value.frame.midX - hint.frame.width / 2
-            let below = frame.minY - hint.frame.height - 6
-            let y = below > 4 ? below : frame.maxY + 6
-            hint.setFrameOrigin(NSPoint(
-                x: min(max(4, x), host.bounds.width - hint.frame.width - 4), y: y))
+            let left = min(max(4, x), host.bounds.width - hint.frame.width - 4)
+            let row = host.subviews.first { $0 is CaptureInkBar && !$0.isHidden }?.frame
+            let dy = hint.frame.height + 6
+            var ys = [frame.minY - dy, frame.maxY + 6]
+            if let row { ys += [row.minY - dy, row.maxY + 6] }
+            let frames = ys.map { CGRect(x: left, y: $0, width: hint.frame.width, height: hint.frame.height) }
+            guard let free = frames.first(where: {
+                host.bounds.contains($0) && !$0.intersects(frame) && row?.intersects($0) != true
+            }) else { return }
+            hint.setFrameOrigin(free.origin)
             host.addSubview(hint)
         }
     }
@@ -1663,7 +1680,7 @@ final class CaptureToolbar: NSHostingView<CaptureStrip> {
 
 struct CaptureStrip: View {
     @ObservedObject var hover = CaptureHover()
-    var selected: CaptureTool?
+    var selected: MosaicTool?
     var translating = false
     var protected = false
     var locked = false
@@ -1682,10 +1699,10 @@ struct CaptureStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            button(.tool(.pen), "pencil", "画笔", "B")
-            button(.tool(.arrow), "arrow.up.right", "箭头", "V")
-            button(.tool(.mosaic), "checkerboard.rectangle", "马赛克", "M")
-            button(.tool(.eraser), "eraser", "橡皮擦", "X")
+            button(.tool(.pen), "pencil", "画笔", "B · 滚轮调粗细")
+            button(.tool(.arrow), "arrow.up.right", "箭头", "V · 滚轮调粗细 · Shift 切换弧度")
+            button(.tool(.mosaic), "checkerboard.rectangle", "打码笔", "M · 滚轮调粗细")
+            button(.tool(.eraser), "eraser", "橡皮擦", "X · 滚轮调粗细")
             button(.undo, "arrow.uturn.backward", "撤销", "⌘Z").disabled(!canUndo)
             separator
             ForEach(Feature.allCases.filter { $0 != .edit }, id: \.self) { feature in

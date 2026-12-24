@@ -2,11 +2,11 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0
+# 猫猫藏藏 CatHide 2.0.1
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 2.0.0 通用版 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.0/CatHide-v2.0.0-macOS-universal.dmg) · [所有版本与校验值](https://github.com/uncat2310/CatHide/releases) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.1/CatHide-v2.0.1-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.1/CatHide-v2.0.1-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
@@ -34,7 +34,27 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 | 录屏 | `R` | 录整个屏幕、窗口或选区，结束后自动复制 MP4 文件 |
 | 精修 | `E` | 追加到编辑器，保留已有文件和可编辑标注 |
 
-快速标注用 `B` 画笔、`V` 箭头、`M` 马赛克、`X` 橡皮擦，`⌘Z` 撤销。贴图可以拖动，右键复制、另存或复位，双击或按 `Esc` 关闭。取色用 `↑↓` 选颜色，`←→` 切换 HEX、RGB、HSL，回车复制。
+`⌘Z` 撤销。贴图可以拖动，右键复制、另存或复位，双击或按 `Esc` 关闭。取色用 `↑↓` 选颜色，`←→` 切换 HEX、RGB、HSL，回车复制。
+
+### 标注和局部擦除
+
+按 `F1` 框选，选工具后直接调粗细。想画细箭头，按 `V` 选 1 或 2 px 即可。
+
+| 工具 | 截图 | 精修 | 截图预设（px） | 调节范围（px） |
+| --- | :---: | :---: | --- | --- |
+| 画笔 | `B` | `P` | 1、2、3、5、8 | 1–32 |
+| 箭头 | `V` | `L` | 1、2、3、5、8 | 1–32 |
+| 打码笔 | `M` | `B` | 8、16、32、64、96 | 1–120 |
+| 橡皮擦 | `X` | `E` | 4、8、16、32、64 | 1–120 |
+
+- **调粗细**　按 `[` / `]` 每次调 1 px。截图时也能滚动滚轮或左右拖数字。精修时，打码笔和橡皮擦可拖滑杆或点数字输入。四个工具分别记住粗细。
+- **画箭头**　默认直线。选弧形后顺着手势拖动。落笔前按住 `Shift` 可临时切换。截图时也能分两次点击起点和终点。
+- **打码**　点网格、水滴或方块，分别选择马赛克、模糊或黑色遮挡。切换只影响下一笔。重要信息建议用纯色完全盖住，发送前检查。
+- **擦一部分**　用橡皮擦划过画笔、箭头或手动打码的局部。按 `⌘Z` 撤销擦除。截图时按 `E` 进入精修，标注仍可逐笔撤销和重做。
+
+鼠标移到顶部或底部工具栏时显示系统箭头，移回画布恢复笔刷预览。
+
+![精修界面里，直箭头和弧形箭头标出重点，三行编号分别用马赛克、纯色和模糊遮挡。](docs/screenshots/annotation.png)
 
 ## 直接翻译截图
 
@@ -65,7 +85,7 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 <img src="docs/screenshots/long.png" width="720" alt="长截图预览，蓝线标记可恢复的接缝，下方可撤销、重做、精修、保存和复制">
 
-按 `E` 进入精修，长图从顶部按宽度打开。滚轮或触控板上下浏览，空格加拖动平移，`⌘` 加滚轮缩放，`Home` / `End` 跳到首尾。缩放后新笔画保持屏幕上的笔刷直径。预览缩放不改变导出分辨率。
+按 `E` 进入精修，长图从顶部按宽度打开。滚轮或触控板上下浏览，空格加拖动平移，`⌘` 加滚轮缩放，`Home` / `End` 跳到首尾。在长图上缩放时，打码笔保持屏幕上的直径，画笔、箭头和橡皮擦按原图像素计算。预览缩放不改变导出分辨率。
 
 长图上限为 100,000 像素高，同时不超过 134,217,728 像素。动画、重复内容或遮挡可能导致拼接提前结束。遇到这种情况，请缩小选区，避开固定工具栏和视频。
 
@@ -104,7 +124,7 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 | --- | --- |
 | 打开、粘贴、复制结果 | `⌘O`、`⌘V`、`⌘C` |
 | 涂抹、框选、橡皮擦 | `B`、`R`、`E` |
-| 画笔、箭头、改变笔刷大小 | `P`、`L`、`[` / `]` |
+| 画笔、箭头、调整线条或笔刷粗细 | `P`、`L`、`[` / `]` |
 | 自动打码、识别、原位翻译、取色 | `A`、`O`、`T`、`C` |
 | 裁剪与旋转 | `⇧C` |
 | 撤销、重做、恢复原图 | `⌘Z`、`⇧⌘Z`、`⇧⌘K` |
@@ -148,7 +168,7 @@ CATHIDE_PACKAGE_ONLY=1 bash Scripts/build_app.sh
 bash Scripts/package_release.sh
 ```
 
-- `.build/package/CatHide.app` 是应用包，`.build/release-assets/` 包含通用 DMG、ZIP 和校验文件。用 `CATHIDE_BUILD_ROOT` 指定其他构建目录。运行测试时用 `swift test --scratch-path <构建目录>` 复用构建缓存。
+- `.build/package/CatHide.app` 是应用包，`.build/release-assets/` 包含通用 DMG、ZIP 和校验文件。用 `CATHIDE_BUILD_ROOT` 指定其他构建目录。运行测试时用 `swift test --scratch-path <构建目录>` 复用构建缓存。可将 `CATHIDE_TEST_TMPDIR` 指向已有的可写目录，单独放置测试生成的图片、视频、工作簿和更新包。
 - 需要安装时，退出应用后运行 `TARGET_APP_DIR=/Applications bash Scripts/build_app.sh`。未指定目录时，脚本仅在已有且可写的 `/Volumes/ROG/Applications` 安装，其他环境只打包。
 - `CATHIDE_SIGN_IDENTITY` 可指定本地签名身份，默认查找 `CatHide Local Signing`。找不到时使用临时签名，重编译后可能需要重新授权，自动安装更新也需要一致的签名身份。
 

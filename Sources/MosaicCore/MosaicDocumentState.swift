@@ -6,8 +6,8 @@ import Observation
 @MainActor
 @Observable
 public final class MosaicDocumentState {
-    public static let minBrushSize: CGFloat = 8
-    public static let maxBrushSize: CGFloat = 120
+    public static let minBrushSize = CGFloat(InkSettings.brushRange.lowerBound)
+    public static let maxBrushSize = CGFloat(InkSettings.brushRange.upperBound)
     private static let stripExifStorageKey = "catHide.stripExifOnExport"
 
     public var originalImage: CGImage? { didSet { endTranslationPreview() } }
@@ -47,10 +47,18 @@ public final class MosaicDocumentState {
     public var inkColor: InkColor = InkColor(rawValue: UserDefaults.standard.string(forKey: "catHide.inkColor") ?? "") ?? .red {
         didSet { UserDefaults.standard.set(inkColor.rawValue, forKey: "catHide.inkColor") }
     }
-    public var inkWidth: InkWidth = InkWidth(rawValue: UserDefaults.standard.string(forKey: "catHide.inkWidth") ?? "") ?? .medium {
-        didSet { UserDefaults.standard.set(inkWidth.rawValue, forKey: "catHide.inkWidth") }
+    public let ink = InkSettings.shared
+    public var inkPixels: Int {
+        get { ink.pixels(for: tool, imageWidth: originalImage?.width, height: originalImage?.height) }
+        set { ink.setPixels(newValue, for: tool) }
     }
-    public var brushSize: CGFloat = 36
+    public var brushSize: CGFloat {
+        get { CGFloat(ink.pixels(for: tool == .eraser ? .eraser : .mosaic)) }
+        set {
+            let bounded = min(Self.maxBrushSize, max(Self.minBrushSize, newValue))
+            ink.setPixels(Int(bounded.rounded()), for: tool == .eraser ? .eraser : .mosaic)
+        }
+    }
     public var granularity: MosaicGranularity = .medium
     public var effectStyle: MosaicEffectStyle = .blur
     public var cropRect: NormalizedCropRect = .full
@@ -340,17 +348,9 @@ public final class MosaicDocumentState {
         return true
     }
 
-    /// Line width of the pen / arrow in original pixels.
-    public var inkWidthInOriginalPixels: CGFloat {
-        guard let originalImage else { return 4 }
-        return inkWidth.pixels(forImageWidth: originalImage.width, height: originalImage.height)
-    }
+    public var inkWidthInOriginalPixels: CGFloat { CGFloat(inkPixels) }
 
-    public var brushDiameterInOriginalPixels: CGFloat {
-        guard let originalImage else { return brushSize }
-        let maxDim = CGFloat(max(originalImage.width, originalImage.height))
-        return max(4, brushSize * (maxDim / 1000.0))
-    }
+    public var brushDiameterInOriginalPixels: CGFloat { brushSize }
 
     /// Images become one item each; a PDF one item per page (after asking for its password).
     private func makeQueueItems(from urls: [URL]) -> [MosaicQueueItem]? {
@@ -478,12 +478,13 @@ public final class MosaicDocumentState {
     /// `strokes` are marks made in the capture window; they stay editable here.
     public func openCapturedImage(_ image: CGImage, fileName: String, strokes: [MosaicStroke] = [],
                                   isScrollCapture: Bool = false) {
+        let lastMask = strokes.last { $0.tool == .mosaic }
         let item = MosaicQueueItem(
             sourceURL: nil,
             fileName: fileName,
             strokes: strokes,
-            granularity: granularity,
-            effectStyle: effectStyle,
+            granularity: lastMask?.granularity ?? granularity,
+            effectStyle: lastMask?.effectStyle ?? effectStyle,
             inMemoryImage: image,
             thumbnail: MosaicRenderer.makeThumbnail(from: image),
             isScrollCapture: isScrollCapture
@@ -751,6 +752,7 @@ public final class MosaicDocumentState {
 
     public func commitStroke(_ stroke: MosaicStroke) {
         guard !stroke.points.isEmpty || stroke.rect != nil else { return }
+        guard stroke.tool != .eraser || !strokes.isEmpty else { return }
         restoreSnapshot = nil
         strokes.append(stroke)
         redoStack.removeAll()
@@ -1032,7 +1034,8 @@ public final class MosaicDocumentState {
     }
 
     public func adjustBrushSize(by delta: CGFloat) {
-        brushSize = min(Self.maxBrushSize, max(Self.minBrushSize, brushSize + delta))
+        guard tool != .rectangle, delta != 0 else { return }
+        inkPixels += delta < 0 ? -1 : 1
     }
 
     @discardableResult
@@ -1044,7 +1047,7 @@ public final class MosaicDocumentState {
             return false
         }
         let rounded = CGFloat(parsed.rounded())
-        brushSize = min(Self.maxBrushSize, max(Self.minBrushSize, rounded))
+        brushSize = rounded
         return true
     }
 

@@ -180,7 +180,7 @@ struct ContentView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, compactTools ? 8 : 16)
                 .padding(.bottom, showsExpandedFilmstrip ? 6 : (state.hasImage ? 14 : 24))
                 .animation(.spring(response: 0.24, dampingFraction: 0.84), value: showsExpandedFilmstrip)
                 .onHover { hovering in
@@ -544,21 +544,22 @@ struct ContentView: View {
                         .accessibilityLabel(tool.title)
                         .help(toolHelp(tool))
                     }
-                    .frame(width: compactTools ? 180 : 312)
+                    .frame(width: compactTools ? 160 : 286)
 
                     ToolDivider()
 
-                    // Sliding across the tool switcher swaps these: a short blur-crossfade while the
-                    // pill eases to its new width, instead of a hard flash.
+                    // Reserve the widest controls (sampled colour + curved arrow).
+                    // The tool switcher and zoom controls stay under the pointer.
                     ZStack {
                         if state.tool.isAnnotation {
-                            InkControls(state: state)
+                            InkControls(state: state, compact: compactTools)
                                 .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
                         } else {
                             maskControls
                                 .transition(.blurReplace.combined(with: .scale(0.97, anchor: .leading)))
                         }
                     }
+                    .frame(width: compactTools ? 398 : 445)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 48)
@@ -595,8 +596,7 @@ struct ContentView: View {
         return "\(tool.title) (\(shortcutStore.combo(for: action).displayString))"
     }
 
-    /// Switching between a masking tool and pen / arrow animates the whole pill (controls and
-    /// its width) together; switching within a group stays instant.
+    /// Keep the controls in one place while the selected group changes.
     private var toolSelection: Binding<MosaicTool> {
         Binding(
             get: { state.tool },
@@ -613,38 +613,42 @@ struct ContentView: View {
     /// 笔刷 size and 打码 style, for the masking tools.
     private var maskControls: some View {
         HStack(spacing: 10) {
-            if state.tool != .rectangle {
-                HStack(spacing: 6) {
-                    if !compactTools {
-                        Text("笔刷").fixedSize().font(.callout.weight(.medium))
-                    }
-                    Circle()
-                        .fill(state.tool == .eraser ? Color.primary.opacity(0.28) : Color.primary.opacity(0.85))
-                        .overlay {
-                            if state.tool == .eraser {
-                                Circle()
-                                    .strokeBorder(
-                                        Color.primary.opacity(0.85),
-                                        style: StrokeStyle(lineWidth: 1, dash: [2, 2])
-                                    )
-                            }
-                        }
-                        .frame(width: indicatorDiameter, height: indicatorDiameter)
-                        .frame(width: 18, height: 18)
-
-                    Slider(
-                        value: $state.brushSize,
-                        in: MosaicDocumentState.minBrushSize...MosaicDocumentState.maxBrushSize
-                    )
-                    .frame(width: compactTools ? 58 : 88)
-                    .accessibilityLabel("笔刷大小")
-                    .help("笔刷大小（\(shortcutStore.combo(for: .brushSmaller).displayString) / \(shortcutStore.combo(for: .brushLarger).displayString)）")
-
-                    BrushSizeInputView(state: state)
+            HStack(spacing: 6) {
+                if !compactTools {
+                    Text(state.tool == .eraser ? "直径" : "笔刷").fixedSize().font(.callout.weight(.medium))
                 }
+                Circle()
+                    .fill(state.tool == .eraser ? Color.primary.opacity(0.28) : Color.primary.opacity(0.85))
+                    .overlay {
+                        if state.tool == .eraser {
+                            Circle().strokeBorder(Color.primary.opacity(0.85), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                        }
+                    }
+                    .frame(width: indicatorDiameter, height: indicatorDiameter)
+                    .frame(width: 18, height: 18)
+
+                // brushSize rounds to whole pixels. A stepped slider also draws 120 tick marks.
+                Slider(value: $state.brushSize, in: MosaicDocumentState.minBrushSize...MosaicDocumentState.maxBrushSize)
+                    .frame(width: compactTools ? 58 : 88)
+                    .accessibilityLabel(state.tool == .eraser ? "橡皮擦直径" : "打码笔直径")
+                    .accessibilityValue("\(Int(state.brushSize)) 像素")
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: state.adjustBrushSize(by: 1)
+                        case .decrement: state.adjustBrushSize(by: -1)
+                        @unknown default: break
+                        }
+                    }
+                    .help("调整粗细（\(shortcutStore.combo(for: .brushSmaller).displayString) / \(shortcutStore.combo(for: .brushLarger).displayString)）")
+
+                BrushSizeInputView(state: state)
             }
-            if state.tool == .mosaic { ToolDivider() }
-            if state.tool != .eraser {
+            .disabled(state.tool == .rectangle)
+            .opacity(state.tool == .rectangle ? 0.45 : 1)
+            ToolDivider()
+            if state.tool == .eraser {
+                BrushSamples(tool: .eraser, pixels: $state.inkPixels, side: compactTools ? 26 : 30, width: 214)
+            } else {
                 MaskEffectControls(state: state)
             }
         }

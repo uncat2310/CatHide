@@ -35,7 +35,7 @@ final class RecordingAudioTests: XCTestCase {
     }
 
     func testNoVideoDoesNotClaimAnExportOrStartClock() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+        let url = TestFiles.directory.appendingPathComponent("\(UUID()).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
         let profile = VideoProfile(width: 320, height: 240, resolution: 1080, rate: 60, refresh: 60, hevc: true)
         let sink = try MovieSink(url: url, profile: profile, hevc: true, sound: 0) { _ in XCTFail() }
@@ -113,7 +113,7 @@ final class RecordingAudioTests: XCTestCase {
 
     @available(macOS 15.0, *)
     func testMixInOneFileWithMissingSourceAndResampling() async throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        let url = TestFiles.directory.appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: url) }
         let profile = VideoProfile(width: 320, height: 240, resolution: 1080, rate: 30, refresh: 60, hevc: true)
         let sink = try MovieSink(url: url, profile: profile, hevc: true, sound: 3) { XCTFail($0) }
