@@ -222,6 +222,16 @@ final class CaptureTests: XCTestCase {
 }
 
 final class TranslationLayoutTests: XCTestCase {
+    func testFootnoteDoesNotCoverTheDateAboveIt() throws {
+        let date = TranslationBlock(text: "June 2, 2014; 12 years", rect: CGRect(x: 816, y: 57, width: 156, height: 24))
+        let note = TranslationBlock(text: "ago[2]", rect: CGRect(x: 810, y: 27, width: 64, height: 45))
+        let blocks = TranslationBlock.paragraphs([note, date])
+        let fitted = try XCTUnwrap(blocks.first { $0.text == note.text })
+        XCTAssertEqual(fitted.rect.height, date.rect.height)
+        XCTAssertEqual(fitted.rect.midY, note.rect.midY)
+        XCTAssertEqual(TranslationBlock.paragraphs([note]).first?.rect, note.rect)
+    }
+
     func testLabelsAndSeparateColumns() {
         func row(_ text: String, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat) -> TranslationBlock {
             TranslationBlock(text: text, rect: CGRect(x: x, y: y, width: w, height: 20))
@@ -254,6 +264,53 @@ final class TranslationLayoutTests: XCTestCase {
         XCTAssertEqual(count.preservingCounter(in: "正在观看"), "0 正在观看")
         XCTAssertEqual(count.preservingCounter(in: "有 0 人关注"), "有 0 人关注")
         XCTAssertEqual(TranslationBlock(text: "5 of 10", rect: .zero).preservingCounter(in: "进度"), "进度")
+    }
+
+    func testTranslationSamplesInsideTheToolbarWhenTheOCRBoxStraddlesIt() throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 240, height: 80, bitsPerComponent: 8,
+            bytesPerRow: 960, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor(gray: 0.10, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 80))
+        ctx.setFillColor(CGColor(gray: 0.16, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 24, width: 240, height: 32))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        for x in stride(from: 20, to: 204, by: 16) {
+            ctx.fill(CGRect(x: x, y: 32, width: 6, height: 16))
+        }
+        let image = try XCTUnwrap(ctx.makeImage())
+        let block = TranslationBlock(text: "Reference pages", rect: CGRect(x: 12, y: 22, width: 212, height: 36))
+        let translated = try XCTUnwrap(TranslationLayout.paint(["参考"], blocks: [block], over: image))
+        let pixels = try XCTUnwrap(translated.dataProvider?.data) as Data
+        for y in 32..<48 {
+            let row = y * translated.bytesPerRow
+            let background = pixels[row..<(row + 4)]
+            for x in 94..<224 {
+                XCTAssertEqual(pixels[(row + x * 4)..<(row + x * 4 + 4)], background)
+            }
+        }
+    }
+
+    func testTranslationKeepsTheEdgeOfAnAdjacentRadioButton() throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 110, height: 48, bitsPerComponent: 8,
+            bytesPerRow: 440, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 110, height: 48))
+        ctx.setFillColor(CGColor(gray: 0.1, alpha: 1))
+        ctx.fillEllipse(in: CGRect(x: 5, y: 14, width: 20, height: 20))
+        for x in [32, 43, 54, 65, 76] {
+            ctx.fill(CGRect(x: x, y: 16, width: 7, height: 16))
+        }
+        let image = try XCTUnwrap(ctx.makeImage())
+        let block = TranslationBlock(text: "Small", rect: CGRect(x: 22, y: 11, width: 68, height: 26))
+        let result = try XCTUnwrap(TranslationLayout.paint(["小"], blocks: [block], over: image))
+        let a = try XCTUnwrap(RGBAPixels(image)), b = try XCTUnwrap(RGBAPixels(result))
+        XCTAssertNotEqual(a.data, b.data)
+        for y in 0..<48 {
+            let left = (110*y)..<(110*y + 30)
+            XCTAssertEqual(a.data[left], b.data[left])
+        }
     }
 
     func testDarkMenuPixels() throws {
@@ -399,6 +456,24 @@ extension TranslationLayoutTests {
 }
 
 extension TranslationLayoutTests {
+    func testTwoStreamsBalancePageAndKeepOriginalIndices() async throws {
+        let labels = (0..<70).map { i in
+            "Item \(i)" + (i >= 35 && i < 40 ? String(repeating: "x", count: 105) : "")
+        }
+        let source = labels + [labels[6], "O", "https://example.org"]
+        let plan = TranslationPlan(source, prioritizeFirstRows: true)
+        XCTAssertEqual(plan.batches.count, 2)
+        XCTAssertTrue(plan.batches.allSatisfy { $0.count <= 40 && $0.joined().count <= 1150 })
+        XCTAssertEqual(plan.batches.flatMap { $0 }, labels)
+        let result = try await plan.translate { lines, _ in lines.map { "译" + $0 } }
+        XCTAssertEqual(result, labels.map { "译" + $0 } + ["译" + labels[6], "O", "https://example.org"])
+        XCTAssertEqual(TranslationPlan(Array(labels.prefix(6)), prioritizeFirstRows: true).batches.count, 1)
+        let dense = (0..<30).map { "\($0)" + String(repeating: "y", count: 111) }
+        let many = TranslationPlan(dense, prioritizeFirstRows: true)
+        XCTAssertTrue(many.batches.allSatisfy { $0.joined().count <= 1150 })
+        XCTAssertEqual(many.batches.flatMap { $0 }, dense)
+    }
+
     func testResponseNumbersAndLineWraps() {
         let text = "【2】二\n下一行\n［1］一\n[4] 重复\n[3] 三\n[4] 四\n[88] 无关"
         XCTAssertEqual(TranslationPlan.numbered(text, count: 5, base: 1), ["一", "二 下一行", "三", nil, nil])

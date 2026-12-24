@@ -36,14 +36,42 @@ enum ScreenCaptureError: LocalizedError {
 enum ScreenCapture {
     static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
+    // System Settings can show the bundle filename even for a localized app.
+    static var permissionAppName: String {
+        if #available(macOS 27, *) {
+            let url = Bundle.main.bundleURL
+            return url.pathExtension == "app" ? url.lastPathComponent : "CatHide.app"
+        }
+        return "猫猫藏藏"
+    }
+
+    static var accessibilityPane: String {
+        if #available(macOS 27, *) { return "设备控制和数据访问" }
+        return "辅助功能"
+    }
+
     /// Shows the system prompt the first time; afterwards macOS only lists the app in Settings.
     @discardableResult
     static func requestPermission() -> Bool { CGRequestScreenCaptureAccess() }
 
-    static func openPermissionSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
+    @discardableResult
+    static func openPermissionSettings() -> Bool {
+        openPrivacyPane("ScreenCapture")
+    }
+
+    static func openAccessibilitySettings() {
+        if !AXIsProcessTrusted() { _ = CGRequestPostEventAccess() }
+        if !openPrivacyPane("Accessibility") {
+            let alert = NSAlert()
+            alert.messageText = "请在「系统设置」中允许访问"
+            alert.informativeText = "「\(accessibilityPane)」→ \(permissionAppName)"
+            alert.runModal()
         }
+    }
+
+    private static func openPrivacyPane(_ pane: String) -> Bool {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)") else { return false }
+        return NSWorkspace.shared.open(url)
     }
 
     /// Displays as ScreenCaptureKit sees them. Asking for them is the slow part of a capture

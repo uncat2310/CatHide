@@ -1,67 +1,41 @@
 import AppKit
-import MosaicCore
 import KeyboardShortcuts
+import MosaicCore
 import SwiftUI
 
 struct GuideSheetView: View {
     var shortcutStore: ShortcutStore
     @Binding var suppressLaunchGuide: Bool
-    let isLaunchPresentation: Bool
     let onClose: () -> Void
 
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 52, height: 52)
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-
-                Text("使用指南")
-                    .font(.title2.weight(.semibold))
-            }
-
+        VStack(alignment: .leading, spacing: 16) {
+            Label("使用指南", systemImage: "book").font(.title2.bold())
             Divider()
-
-            VStack(alignment: .leading, spacing: 14) {
-                GuideRow(symbol: "camera.viewfinder", title: "截图",
-                         detail: "拖选区域或点选窗口，按回车复制。",
-                         keycaps: [KeyboardShortcuts.getShortcut(for: .screenshot)?.description ?? "未设置"])
-                GuideRow(symbol: "character.bubble", title: "原位翻译",
-                         detail: "框选后翻译，按住 \\ 查看原文。",
-                         keycaps: [Feature.translate.key.uppercased()])
-                GuideRow(symbol: "record.circle", title: "录屏",
-                         detail: "录制结束后自动复制 MP4 文件。",
-                         keycaps: [Feature.record.key.uppercased()])
-                GuideRow(symbol: "arrow.up.and.down.text.horizontal", title: "长截图",
-                         detail: "框选要滚动的那一栏。",
-                         keycaps: [Feature.scroll.key.uppercased()])
-                GuideRow(symbol: "lock.shield", title: "自动打码",
-                         detail: "在精修中点按识别框，可跳过该处。",
-                         keycaps: [shortcutStore.combo(for: .autoDetect).displayString])
-                GuideRow(symbol: "square.and.arrow.up", title: "导出",
-                         detail: "PDF 可整份导出，也可只保存当前页图片。",
-                         keycaps: [shortcutStore.combo(for: .exportCurrent).displayString])
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 13) {
+                row("camera.viewfinder", "截图", "拖选区域或点选窗口，回车复制",
+                    KeyboardShortcuts.getShortcut(for: .screenshot)?.description ?? "未设置")
+                row("pencil.tip", "标注", "B 画笔　V 箭头　M 打码　X 橡皮", "")
+                row("slider.horizontal.3", "粗细", "滚动或按方括号调节", "[  ]")
+                row("arrow.up.right", "箭头", "按住切换直线和弧线", "Shift")
+                row(Feature.redact.icon, "自动打码", "精修时可逐项确认", Feature.redact.key.uppercased())
+                row(Feature.ocr.icon, "识别", "提取文字和表格", Feature.ocr.key.uppercased())
+                row(Feature.translate.icon, "翻译", "按住 \\ 查看原文", Feature.translate.key.uppercased())
+                row("character.cursor.ibeam", "划词翻译", "选中文字后按快捷键",
+                    KeyboardShortcuts.getShortcut(for: .translateSelection)?.description ?? "未设置")
+                row(Feature.scroll.icon, "长截图", "只框选要滚动的一栏", Feature.scroll.key.uppercased())
+                row(Feature.record.icon, "录屏", "可录全屏、窗口或选区", Feature.record.key.uppercased())
+                row("square.and.arrow.up", "导出", "保存图片或整份 PDF",
+                    shortcutStore.combo(for: .exportCurrent).displayString)
             }
-
             Divider()
-
             HStack {
-                if !suppressLaunchGuide || isLaunchPresentation {
-                    Button("启动时不再显示") {
-                        suppressLaunchGuide = true
-                        onClose()
-                    }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-                }
-
+                Toggle("启动时显示指南", isOn: Binding(
+                    get: { !suppressLaunchGuide }, set: { suppressLaunchGuide = !$0 }
+                ))
                 Spacer()
-
                 Button("快捷键设置…") {
                     onClose()
                     DispatchQueue.main.async {
@@ -69,65 +43,28 @@ struct GuideSheetView: View {
                         openSettings()
                     }
                 }
-                .buttonStyle(.bordered)
-
-                Button("关闭") {
-                    onClose()
-                }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+                Button("关闭", action: onClose)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 500)
+        .frame(width: 478)
+        .onExitCommand(perform: onClose)
     }
-}
 
-private struct GuideRow: View {
-    let symbol: String
-    let title: String
-    let detail: String
-    let keycaps: [String]
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 26, height: 26)
-                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.callout.weight(.semibold))
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 4) {
-                        ForEach(keycaps, id: \.self) { cap in
-                            Text(cap)
-                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(Color.primary.opacity(0.78))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.primary.opacity(0.07))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                                )
-                        }
-                    }
-                }
-
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+    private func row(_ icon: String, _ title: String, _ hint: String, _ key: String) -> some View {
+        GridRow {
+            Image(systemName: icon).foregroundStyle(.tint)
+                .frame(width: 20, height: 20).accessibilityHidden(true)
+            Text(title).fontWeight(.medium)
+            Text(hint).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(key).monospacedDigit().fontWeight(.medium)
+                .gridColumnAlignment(.trailing)
+                .fixedSize()
         }
+        .accessibilityElement(children: .combine)
     }
 }

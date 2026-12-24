@@ -1,4 +1,6 @@
 import AppKit
+import CryptoKit
+import ImageIO
 import MosaicCore
 import SwiftUI
 import XCTest
@@ -53,6 +55,107 @@ private final class OverlayFixture {
 }
 
 final class CaptureShortcutTests: XCTestCase {
+    func testNewTranslationDefaultPreservesSavedChoices() throws {
+        let domain = "CatHide.SelectionTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        XCTAssertEqual(TranslationService.Provider.preferred(in: defaults), .index)
+        XCTAssertFalse(TranslationService(vision: true).sendsImage)
+        for provider in TranslationService.Provider.allCases {
+            defaults.set(provider.rawValue, forKey: "translate.provider")
+            XCTAssertEqual(TranslationService.Provider.preferred(in: defaults), provider)
+        }
+    }
+
+    func testSelectionPreservesParagraphsAndIgnoresEmptyValues() {
+        XCTAssertNil(SelectionReader.usable(nil))
+        XCTAssertNil(SelectionReader.usable(" \n\t\u{00A0}"))
+        let sample = "👋 North East\nNew York 与 Canada"
+        XCTAssertEqual(SelectionReader.usable(sample), sample)
+    }
+
+    func testOnlyUnansweredIndexBatchRetriesOnce() async throws {
+        let index = TranslationService(provider: .index)
+        var calls = 0
+        let translated = try await index.withGatewayRetry {
+            calls += 1
+            if calls == 1 { throw TranslationService.GatewayTimeout.noResponse }
+            return "结果"
+        }
+        XCTAssertEqual(translated, "结果")
+        XCTAssertEqual(calls, 2)
+        for provider in [TranslationService.Provider.index, .custom] {
+            calls = 0
+            do {
+                _ = try await TranslationService(provider: provider).withGatewayRetry {
+                    calls += 1
+                    throw TranslationService.GatewayTimeout.noResponse
+                }
+                XCTFail("Expected a timeout")
+            } catch let error as URLError { XCTAssertEqual(error.code, .timedOut) }
+            XCTAssertEqual(calls, provider == .index ? 2 : 1)
+        }
+        calls = 0
+        do {
+            _ = try await index.withGatewayRetry {
+                calls += 1
+                throw URLError(.networkConnectionLost)
+            }
+            XCTFail("A broken stream must not be replayed")
+        } catch let error as URLError { XCTAssertEqual(error.code, .networkConnectionLost) }
+        XCTAssertEqual(calls, 1)
+    }
+
+    @MainActor func testOnlyRecentCompleteTranslationsAreReused() async {
+        let cache = RecentTranslations()
+        func key(_ text: String) -> RecentTranslations.Key { SHA256.hash(data: Data(text.utf8)) }
+        let a = key("zh\n[1] cat\n[2] dog")
+        await cache.store(["猫", ""], for: a)
+        let partial = await cache.lookup(a)
+        XCTAssertNil(partial)
+        await cache.store(["猫", "狗"], for: a)
+        let hit = await cache.lookup(a)
+        let wrongTarget = await cache.lookup(key("ja\n[1] cat\n[2] dog"))
+        let reordered = await cache.lookup(key("zh\n[1] dog\n[2] cat"))
+        let expired = await cache.lookup(a, now: .now + .seconds(46))
+        XCTAssertEqual(hit, ["猫", "狗"])
+        XCTAssertNil(wrongTarget)
+        XCTAssertNil(reordered)
+        XCTAssertNil(expired)
+        for i in 0..<4 { await cache.store(["条目"], for: key("row \(i)")) }
+        let evicted = await cache.lookup(a)
+        XCTAssertNil(evicted)
+        await cache.store([String(repeating: "x", count: 16_385)], for: a)
+        let oversized = await cache.lookup(a)
+        XCTAssertNil(oversized)
+    }
+
+    @MainActor func testScreenshotPNGKeepsEveryPixelAtBothDisplayScales() throws {
+        let w = 257, h = 89
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let pixels = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+            bytesPerRow: w * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let input = try XCTUnwrap(pixels.data).assumingMemoryBound(to: UInt8.self)
+        for i in 0..<(w * h) {
+            input[i * 4] = UInt8(truncatingIfNeeded: i)
+            input[i * 4 + 1] = UInt8(truncatingIfNeeded: i * 47)
+            input[i * 4 + 2] = UInt8(truncatingIfNeeded: i >> 3)
+            input[i * 4 + 3] = 255
+        }
+        let image = try XCTUnwrap(pixels.makeImage())
+        for scale: CGFloat in [1, 2] {
+            let png = try XCTUnwrap(ScreenshotOutput.pngData(image, scale: scale))
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+            let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(decoded.width, w)
+            XCTAssertEqual(decoded.height, h)
+            let output = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                bytesPerRow: w * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            output.draw(decoded, in: CGRect(x: 0, y: 0, width: w, height: h))
+            XCTAssertEqual(memcmp(input, try XCTUnwrap(output.data), w * h * 4), 0)
+        }
+    }
+
     @MainActor func testCaptureOwnsDrawingKeysBeforeAndDuringSelection() throws {
         let overlay = try OverlayFixture { _, _, _, _ in XCTFail("Unexpected capture") }
         defer { overlay.view.releaseImages() }

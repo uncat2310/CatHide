@@ -51,6 +51,7 @@ struct ReadingView: View {
     @State private var target = InlineTranslation.Language.chinese
     @State private var revision = 0
     @State private var copied = false
+    @State private var needsAccessibility = false
     private let service = TranslationService.current
     @Environment(\.accessibilityReduceTransparency) private var solid
     @Environment(\.colorSchemeContrast) private var contrast
@@ -74,6 +75,13 @@ struct ReadingView: View {
                     Text(status).foregroundStyle(.secondary).lineLimit(3).help(status)
                     Spacer()
                 }
+            }
+            if needsAccessibility && text.isEmpty {
+                Button("启用划词翻译…", action: ScreenCapture.openAccessibilitySettings)
+                    .help("在「\(ScreenCapture.accessibilityPane)」中允许 \(ScreenCapture.permissionAppName)，再选词翻译")
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        needsAccessibility = !AXIsProcessTrusted()
+                    }
             }
             if table {
                 TableEditor(rows: $reading.rows, review: reading.review)
@@ -119,9 +127,9 @@ struct ReadingView: View {
                         }
                     }
                     Spacer()
-                    Button(translating ? "重译" : "翻译") { translate() }
+                    Button(translating && !submitted.isEmpty && input == submitted ? "重译" : "翻译") { translate() }
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(input.isEmpty || (busy && input == submitted))
                         .help("翻译 (⌘↩)")
                     Button(copied ? "已复制" : translating ? "复制译文" : "复制文字") {
                         copyText(translating ? result : text)
@@ -147,6 +155,11 @@ struct ReadingView: View {
             }
         }
         .task { await load() }
+        .task(id: revision) {
+            guard translating, revision > 0, service.provider != .apple else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled, busy, result.isEmpty { status = "等待服务响应…" }
+        }
         .background {
             if translating, revision > 0 {
                 TextRequest(text: submitted, target: target, service: service) { value, error, complete in
@@ -159,10 +172,11 @@ struct ReadingView: View {
     }
 
     @State private var submitted = ""
+    private var input: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     private func translate() {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
-        submitted = value
+        guard !input.isEmpty else { return }
+        submitted = input
         translating = true
         copied = false
         busy = true
@@ -179,8 +193,13 @@ struct ReadingView: View {
     }
 
     private func fit() {
-        let lines = text.components(separatedBy: "\n").prefix(16).reduce(0) { $0 + 1 + $1.count / 36 }
-        let height = max(192, min(412, 116 + lines * 21)) + (reading.codes.isEmpty ? 0 : 80)
+        // Use the editor's actual wrap width. A character count overestimates
+        // short Latin lines and underestimates wide glyphs.
+        let body = (String(text.prefix(2048)) as NSString).boundingRect(
+            with: CGSize(width: 310, height: 320), options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: NSFont.preferredFont(forTextStyle: .body)]).height
+        let chrome: CGFloat = 110 + (hasTable ? 32 : 0) + (status.isEmpty ? 0 : 26)
+        let height = max(192, min(412, chrome + ceil(body))) + (reading.codes.isEmpty ? 0 : 80)
         resize?(table ? ResultLayout.tableSize(rows: reading.rows.count, columns: reading.rows.first?.count ?? 0,
                                                hasNote: !reading.review.isEmpty || !status.isEmpty)
                 : CGSize(width: 366, height: translating ? 338 : height))
@@ -191,7 +210,10 @@ struct ReadingView: View {
             text = initial
             translating = true
             busy = false
-            if initial.isEmpty { status = "粘贴文字后按 ⌘↩" }
+            if initial.isEmpty {
+                needsAccessibility = !AXIsProcessTrusted()
+                status = needsAccessibility ? "" : "未读到选区，可粘贴后按 ⌘↩"
+            }
             else {
                 let preferred = language(for: text)
                 if preferred != target { target = preferred }
@@ -373,23 +395,4 @@ struct TableEditor: View {
             }
         }.disabled(rows.isEmpty)
     }
-}
-
-@MainActor func showTranslation(_ text: String) {
-    ResultPanel.show(near: nil, text: text)
-}
-
-@MainActor func translateSelection() {
-    let app = AXUIElementCreateSystemWide()
-    var focused: CFTypeRef?
-    var selected: CFTypeRef?
-    if AXIsProcessTrusted(),
-        AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-        let focused, CFGetTypeID(focused) == AXUIElementGetTypeID()
-    {
-        AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXSelectedTextAttribute as CFString, &selected)
-    } else if !AXIsProcessTrusted() {
-        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-    }
-    showTranslation(selected as? String ?? "")
 }

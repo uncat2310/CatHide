@@ -14,14 +14,13 @@ struct ContentView: View {
     @State private var showExportChooser = false
     @Bindable var state: MosaicDocumentState
     var shortcutStore: ShortcutStore
-    @AppStorage("catHide.suppressLaunchGuide") private var suppressLaunchGuide = false
+    @AppStorage("catHide.suppressLaunchGuide") private var suppressLaunchGuide = true
     @AppStorage("catHide.appearance") private var appearanceRawValue = AppAppearance.system.rawValue
     @AppStorage("catHide.lastExportFormat") private var lastExportFormatRaw = ExportFormat.png.rawValue
     @State private var isReading = false
     @State private var currentFitScale: CGFloat = 1.0
     @State private var isDropTargeted = false
     @State private var showGuideSheet = false
-    @State private var isLaunchGuide = false
     @State private var hasHandledInitialAppear = false
     @State private var isHoveringBottomControls = false
     @State private var isScrubbingZoom = false
@@ -455,7 +454,6 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .catHideShowGuide)) { _ in
-            isLaunchGuide = false
             showGuideSheet = true
         }
         .modifier(SmartCompressHost(state: state, isPresented: $showCompressSheet))
@@ -470,7 +468,6 @@ struct ContentView: View {
                 // First launch: the welcome window (with the permission step) replaces the guide.
                 AppDelegate.showWelcome()
             } else if !suppressLaunchGuide {
-                isLaunchGuide = true
                 showGuideSheet = true
             }
         }
@@ -478,7 +475,6 @@ struct ContentView: View {
             GuideSheetView(
                 shortcutStore: shortcutStore,
                 suppressLaunchGuide: $suppressLaunchGuide,
-                isLaunchPresentation: isLaunchGuide,
                 onClose: { showGuideSheet = false }
             )
         }

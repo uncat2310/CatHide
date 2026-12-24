@@ -4,6 +4,22 @@ import XCTest
 @testable import MosaicCore
 
 final class RecordingAudioTests: XCTestCase {
+    func testHighRateKeepsRealFramesAcrossUnevenDelivery() {
+        // Two bursts straddle the 8.33 ms grid. A genuine gap must stay a gap.
+        let arrival = [0, 3500, 9100, 24200, 29700, 33350, 95000, 100000, 100300]
+        var last = -1
+        let kept: [Int] = arrival.compactMap { us in
+            let time = CMTime(value: Int64(us), timescale: 1_000_000)
+            guard let slot = VideoCadence.slot(elapsed: time, rate: 120, after: last) else { return nil }
+            XCTAssertGreaterThan(slot, last)
+            XCTAssertLessThan(abs(Double(slot) / 120 - time.seconds), 1.0 / 120)
+            last = slot
+            return slot
+        }
+        XCTAssertEqual(kept, [0, 1, 2, 3, 4, 11, 12])
+        XCTAssertNil(VideoCadence.slot(elapsed: .zero, rate: 0, after: -1))
+    }
+
     func testCadenceHandlesJitterAndMinimizeWithoutDuplicatingFrames() throws {
         var slot = -1
         for i in 0..<1800 {

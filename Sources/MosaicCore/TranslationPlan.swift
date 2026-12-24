@@ -12,9 +12,7 @@ public struct TranslationPlan: Sendable {
         self.source = source
         var lookup: [String: Int] = [:]
         var positions: [[Int]] = []
-        var batches: [[String]] = []
-        var group: [String] = []
-        var length = 0
+        var unique: [String] = []
         for (index, text) in source.enumerated() {
             if source.count > 8 {
                 // A spinner, caret or checkbox often reads as a single Latin
@@ -26,19 +24,49 @@ public struct TranslationPlan: Sendable {
                 }
                 if text.count <= 48 { lookup[text] = positions.count }
             }
-            let first = prioritizeFirstRows && batches.isEmpty && source.count > 10
-            if !group.isEmpty && (group.count >= (first ? 5 : 22) || length + text.count > (first ? 340 : 1150)) {
+            unique.append(text)
+            positions.append([index])
+        }
+        self.positions = positions
+
+        // The two streams can show completed rows immediately. A separate
+        // five-label request used to put the rest of the page back in the queue.
+        if prioritizeFirstRows, let split = Self.parallelSplit(unique) {
+            self.batches = [Array(unique[..<split]), Array(unique[split...])]
+            return
+        }
+        var batches: [[String]] = []
+        var group: [String] = []
+        var length = 0
+        for text in unique {
+            if !group.isEmpty && (group.count >= 22 || length + text.count > 1150) {
                 batches.append(group)
                 group = []
                 length = 0
             }
             group.append(text)
             length += text.count
-            positions.append([index])
         }
         if !group.isEmpty { batches.append(group) }
-        self.positions = positions
         self.batches = batches
+    }
+
+    /// Balance numbered captions by text length, including the per-row
+    /// numbering overhead. Keep short menus together and long pages bounded.
+    private static func parallelSplit(_ lines: [String]) -> Int? {
+        guard (11...80).contains(lines.count) else { return nil }
+        let lengths = lines.map(\.count)
+        let total = lengths.reduce(0, +)
+        guard total <= 2300 else { return nil }
+        var first = 0, best = Int.max
+        var split: Int?
+        for i in 1..<lines.count {
+            first += lengths[i - 1]
+            guard max(i, lines.count - i) <= 40, max(first, total - first) <= 1150 else { continue }
+            let delta = abs(2 * (first + 6 * i) - (total + 6 * lines.count))
+            if delta < best { best = delta; split = i }
+        }
+        return split
     }
 
     public typealias Progress = @Sendable ([String], Int, Int) async -> Void

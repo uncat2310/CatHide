@@ -30,7 +30,7 @@ public enum SmartCompressor {
             switch self {
             case .png: "PNG（无损）"
             case .pngPalette(let n): "PNG · \(n) 色（无损）"
-            case .jpeg(let q): "JPEG · 质量 \(Int((q * 100).rounded()))%"
+            case .jpeg(let q): "JPEG（有损）· 质量 \(Int((q * 100).rounded()))%"
             }
         }
     }

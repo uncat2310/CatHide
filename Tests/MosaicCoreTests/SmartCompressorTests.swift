@@ -68,6 +68,7 @@ final class SmartCompressorTests: XCTestCase {
         let result = try XCTUnwrap(SmartCompressor.compress(photoLike()))
         XCTAssertEqual(result.content, .photo)
         guard case .jpeg = result.format else { return XCTFail("\(result.format)") }
+        XCTAssertTrue(result.format.title.contains("有损"))
         XCTAssertLessThan(result.bytes, result.originalBytes / 2)
         let back = try XCTUnwrap(MosaicRenderer.loadOrientedImage(from: result.data))
         XCTAssertEqual(back.width, 900)
@@ -87,6 +88,16 @@ final class SmartCompressorTests: XCTestCase {
         let back = try XCTUnwrap(MosaicRenderer.loadOrientedImage(from: result.data))
         let a = try XCTUnwrap(RGBAPixels(image)), b = try XCTUnwrap(RGBAPixels(back))
         XCTAssertEqual(a.data, b.data)
+    }
+
+    func testSinglePixelSideRetainsBothDimensionsWithRememberedHalfSize() throws {
+        for (width, height) in [(1, 17), (19, 1), (1, 1)] {
+            let image = makeImage(width: width, height: height) { _ in }
+            let result = try XCTUnwrap(SmartCompressor.compress(image, halveSize: true))
+            XCTAssertEqual(result.width, width)
+            XCTAssertEqual(result.height, height)
+            XCTAssertEqual(result.format.fileExtension, "png")
+        }
     }
 
     func testHalveSize() throws {

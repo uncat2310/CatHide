@@ -6,9 +6,15 @@ import MosaicCore
 signal(SIGPIPE, SIG_IGN)
 let input = FileHandle.standardInput
 let output = FileHandle.standardOutput
-while let request = OCRWire.readRequest(from: input) {
+var worker = OCRWire.Worker()
+while true {
     do {
-        try autoreleasepool { try output.write(contentsOf: OCRWire.answer(request)) }
+        let sent = try autoreleasepool {
+            guard let data = try worker.readAnswer(from: input) else { return false }
+            try output.write(contentsOf: data)
+            return true
+        }
+        if !sent { break }
     } catch {
         exit(1)
     }

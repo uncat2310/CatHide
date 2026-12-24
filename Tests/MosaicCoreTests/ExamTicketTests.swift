@@ -4,6 +4,27 @@ import XCTest
 
 /// An exam admission ticket: tight form rows and running text with 签字笔.
 final class ExamTicketTests: XCTestCase {
+    func testPrivacyPaddingCoversOuterGlyphsAndClipsAtImageEdges() {
+        let email = SensitiveFinding(kind: .email, text: "demo@example.com",
+            rect: CGRect(x: 30.4, y: 26.5, width: 150.2, height: 25.1))
+        let qr = SensitiveFinding(kind: .code, text: "QR", rect: CGRect(x: 210, y: 0, width: 20, height: 20))
+        let boxes = SensitiveDetector.paddedBoxes([email, qr], imageSize: CGSize(width: 230, height: 65))
+        XCTAssertEqual(boxes[0], CGRect(x: 20, y: 21, width: 171, height: 36))
+        XCTAssertEqual(boxes[1], CGRect(x: 207, y: 0, width: 23, height: 23))
+    }
+
+    func testTightLinesNeverLoseOriginalGlyphsToCreateAGap() {
+        let hits = [42.3, 2.1, 22.2].map { y in
+            SensitiveFinding(kind: .phone, text: "13800138000", rect: CGRect(x: 3, y: y, width: 100, height: 20))
+        }
+        let bounds = CGRect(x: 0, y: 0, width: 116, height: 65)
+        let boxes = SensitiveDetector.paddedBoxes(hits, imageSize: bounds.size)
+        for (hit, box) in zip(hits, boxes) {
+            XCTAssertTrue(bounds.contains(box))
+            XCTAssertTrue(box.contains(hit.rect.integral))
+        }
+    }
+
     func testNoFalseNameAndNoOverlappingBoxes() throws {
         let image = makeTextImage([
             "姓    名：张小明",

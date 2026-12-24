@@ -26,6 +26,7 @@ final class InlineTranslation: ObservableObject {
     private(set) var draft: CGImage?
     private var job: Task<Void, Never>?
     private var painter: Task<Void, Never>?
+    private var waiting: Task<Void, Never>?
     private var pending: [String]?
     private var received = 0
     private var painted: [String] = []
@@ -93,6 +94,11 @@ final class InlineTranslation: ObservableObject {
                     values = lines
                 } else if service.provider != .apple {
                     status = "正在翻译…"
+                    waiting = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(5))
+                        guard !Task.isCancelled, self?.generation == token else { return }
+                        self?.status = "等待服务响应…"
+                    }
                     let data = service.sendsImage ? ScreenshotOutput.pngData(source, scale: 1) : nil
                     let partial: TranslationService.Partial = { [weak self] text in
                         // A single paragraph has no numbered line boundary.
@@ -143,16 +149,21 @@ final class InlineTranslation: ObservableObject {
         showDraft?(nil)
         failureReason = error.localizedDescription
         retry = true
-        if let network = error as? URLError, network.code == .notConnectedToInternet {
+        switch error {
+        case let network as URLError where network.code == .timedOut:
+            status = "响应超时，重试"
+        case TranslationService.Problem.serverBusy:
+            status = "服务繁忙，重试"
+        case let network as URLError where network.code == .notConnectedToInternet:
             status = "网络已断开，重试"
-        } else if blocks.isEmpty {
-            status = "识别失败，重试"
-        } else {
-            status = "翻译失败，重试"
+        default:
+            status = blocks.isEmpty ? "识别失败，重试" : "翻译失败，重试"
         }
     }
 
     private func stopPreview() {
+        waiting?.cancel()
+        waiting = nil
         painter?.cancel()
         painter = nil
         received = 0
@@ -166,6 +177,11 @@ final class InlineTranslation: ObservableObject {
         let single = total == 1 && done == 0 && blocks.count == 1
         guard token == generation, !Task.isCancelled, result == nil, values.count == blocks.count,
               single || done > received else { return }
+        if waiting != nil {
+            waiting?.cancel()
+            waiting = nil
+            if single { status = "正在翻译…" }
+        }
         if !single {
             received = done
             status = "正在翻译 \(done)/\(total)…"

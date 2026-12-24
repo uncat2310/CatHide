@@ -43,6 +43,13 @@ final class ScrollCapture: ObservableObject {
     private var panel: NSPanel?
     var active: Bool { panel != nil }
     private var done = false
+    private var openingSettings = false
+    @Published private(set) var canEnableScrolling = false
+    func enableScrolling() {
+        guard canEnableScrolling else { return }
+        openingSettings = true
+        done = true
+    }
     private let endKey = KeyboardShortcuts.Name("finishScrolling", initial: .init(.escape))
     private var registered = false
     func finish() { done = true }
@@ -70,22 +77,27 @@ final class ScrollCapture: ObservableObject {
             return
         }
         done = false
+        openingSettings = false
         if !registered {
             KeyboardShortcuts.onKeyDown(for: endKey) { [weak self] in self?.finish() }
             registered = true
         }
         KeyboardShortcuts.enable(endKey)
-        let automatic = CGPreflightPostEventAccess() || CGRequestPostEventAccess()
-        status = automatic ? "自动滚动中" : "请手动滚动（未授权）"
+        // Don't place a system prompt over the selected page or capture Settings.
+        let automatic = CGPreflightPostEventAccess()
+        canEnableScrolling = !automatic
+        status = automatic ? "自动滚动中" : "请向下滚动页面"
         panel = floatingBar(ScrollBar(model: self), near: region.global)
         Task {
             defer {
                 KeyboardShortcuts.disable(endKey)
                 panel?.orderOut(nil)
                 panel = nil
+                if openingSettings { ScreenCapture.openAccessibilitySettings() }
             }
             do {
                 try await Task.sleep(for: .milliseconds(380))
+                if openingSettings { return }
                 let content = try await SCShareableContent.excludingDesktopWindows(
                     false, onScreenWindowsOnly: false)
                 let config = region.configuration()
@@ -136,6 +148,7 @@ final class ScrollCapture: ObservableObject {
                         scroll(0, phase: .ended)
                     }
                     try await Task.sleep(for: .milliseconds(automatic ? 480 : 260))
+                    if openingSettings { return }
                     guard unchanged() else {
                         warning = "窗口位置或遮挡发生变化"
                         break
@@ -165,6 +178,7 @@ final class ScrollCapture: ObservableObject {
                     let alignment = await Task.detached(priority: .userInitiated) { [previous, rows] in
                         ScrollMatch.alignment(previous, rows, columns: 48)
                     }.value
+                    if openingSettings { return }
                     switch alignment.motion {
                     case .stationary:
                         idle += 1
@@ -176,6 +190,7 @@ final class ScrollCapture: ObservableObject {
                             done = true
                         }
                     case .shift(let d):
+                        if canEnableScrolling { canEnableScrolling = false }
                         let total = output.height + h - from + d
                         guard total <= output.maxHeight else {
                             warning = "已达到长图尺寸上限"
@@ -204,6 +219,7 @@ final class ScrollCapture: ObservableObject {
                     }
                 }
                 panel?.orderOut(nil)
+                if openingSettings { return }
                 guard output.height > 0 else {
                     throw ScreenCaptureError.failed(
                         warning.isEmpty
@@ -219,7 +235,7 @@ final class ScrollCapture: ObservableObject {
                         columns: cropVotes >= 2 ? movingColumns : nil))
             } catch {
                 panel?.orderOut(nil)
-                NSApp.presentError(error)
+                if !openingSettings { NSApp.presentError(error) }
             }
         }
     }
@@ -230,7 +246,12 @@ struct ScrollBar: View {
     var body: some View {
         HStack {
             ProgressView().controlSize(.small)
-            Text(model.status).frame(width: 175).monospacedDigit()
+            Text(model.status).frame(width: model.canEnableScrolling ? nil : 175).monospacedDigit()
+            if model.canEnableScrolling {
+                Button("启用自动滚动…") { model.enableScrolling() }
+                    .buttonStyle(ToolButtonStyle(text: true))
+                    .help("结束本次选区，在「\(ScreenCapture.accessibilityPane)」中允许后重新截图")
+            }
             Button("完成") { model.finish() }
                 .buttonStyle(ToolButtonStyle(primary: true, text: true))
                 .help("完成并预览 (Esc)")

@@ -38,9 +38,13 @@ extension VideoProfile {
 enum VideoCadence {
     static func slot(elapsed: CMTime, rate: Int, after last: Int) -> Int? {
         let phase = elapsed.seconds * Double(rate)
-        guard phase.isFinite, phase >= 0, phase < Double(Int.max / 2),
-              phase >= Double(last + 1) - 0.53 else { return nil }
-        return max(last + 1, Int(phase + 0.18))
+        guard rate > 0, phase.isFinite, phase >= 0, phase < Double(Int.max / 2) else { return nil }
+        // A 120 fps slot is just 8.33 ms. Allow a 5 ms lead, and keep the
+        // current slot available until its end. Rounding up a late arrival
+        // here unnecessarily drops real frames on high-refresh displays.
+        let fast = rate == 120
+        guard phase >= Double(last + 1) - (fast ? 0.60 : 0.53) else { return nil }
+        return max(last + 1, fast ? Int(phase.nextUp) : Int(phase + 0.18))
     }
 }
 
@@ -53,6 +57,7 @@ public final class MovieSink: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     private let rate: Int
     private var latest: CVPixelBuffer?
     private var lastPTS = CMTime.invalid
+    private var lastSourcePTS = CMTime.invalid
     private var lastSlot = -1
     private var received = 0, written = 0, blocked = 0
     private var audio: AVAssetWriterInput?
@@ -191,7 +196,8 @@ public final class MovieSink: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         guard let origin, pts >= origin else { return }
         if type == .screen, let pixel = sample.imageBuffer {
             received += 1
-            guard let slot = VideoCadence.slot(elapsed: pts - origin, rate: rate, after: lastSlot) else { return }
+            guard !lastSourcePTS.isValid || pts > lastSourcePTS,
+                  let slot = VideoCadence.slot(elapsed: pts - origin, rate: rate, after: lastSlot) else { return }
             let timestamp = origin + CMTime(value: Int64(slot), timescale: CMTimeScale(rate))
             guard input.isReadyForMoreMediaData else {
                 blocked += 1
@@ -205,6 +211,7 @@ public final class MovieSink: NSObject, SCStreamOutput, SCStreamDelegate, @unche
                 return
             }
             lastSlot = slot
+            lastSourcePTS = pts
             lastPTS = timestamp
             latest = pixel
             written += 1

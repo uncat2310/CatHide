@@ -66,7 +66,11 @@ struct ShortcutSettingsView: View {
 
     private var general: some View {
         Form {
-            ScreenshotSettingsSection()
+            Section("启动与权限") {
+                StartupToggles()
+                ScreenPermissionRow()
+                AccessibilityPermissionRow()
+            }
             Section("导出") {
                 Picker("默认格式", selection: $lastExportFormatRaw) {
                     Text("PNG（无损）").tag(ExportFormat.png.rawValue)
@@ -92,45 +96,6 @@ struct ShortcutSettingsView: View {
                     Button("检查更新…") { updates.checkNow() }.disabled(updates.checking)
                 }
             }
-        }.frame(height: 454)
-    }
-}
-
-private struct ScreenshotSettingsSection: View {
-    @AppStorage(ResidentMode.key) private var resident = true
-    @State private var launchAtLogin = ResidentMode.launchesAtLogin
-    @State private var loginError: String?
-    @State private var hasPermission = ScreenCapture.hasPermission
-
-    var body: some View {
-        Section("启动与后台") {
-            Toggle("登录时自动启动", isOn: Binding(
-                get: { launchAtLogin },
-                set: { on in
-                    loginError = ResidentMode.setLaunchesAtLogin(on)
-                    launchAtLogin = ResidentMode.launchesAtLogin
-                }))
-            if let loginError { Text(loginError).foregroundStyle(.red).font(.callout) }
-            Toggle("关闭窗口后保留在菜单栏", isOn: $resident)
-            LabeledContent("屏幕录制权限") {
-                if hasPermission {
-                    Label("已允许", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.secondary, .green)
-                } else {
-                    Button("打开系统设置…") {
-                        ScreenCapture.requestPermission()
-                        ScreenCapture.openPermissionSettings()
-                    }
-                }
-            }
-            if !hasPermission {
-                Text("允许后请重新打开应用，才能截图和录屏。")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            hasPermission = ScreenCapture.hasPermission
-            launchAtLogin = ResidentMode.launchesAtLogin
-        }
+        }.frame(height: 496)
     }
 }

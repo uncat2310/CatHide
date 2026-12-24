@@ -39,6 +39,7 @@ final class ScreenshotController {
     static let shared = ScreenshotController()
 
     private var session: CaptureSession?
+    private var selectionTask: Task<Void, Never>?
     private var isStarting = false
     private var saving = false
     var isBusy: Bool { isStarting || session != nil || saving }
@@ -46,13 +47,29 @@ final class ScreenshotController {
     private var previousApp: NSRunningApplication?
 
     func installShortcut() {
-        KeyboardShortcuts.onKeyDown(for:.translateSelection) { translateSelection() }
+        KeyboardShortcuts.onKeyDown(for: .translateSelection) { [weak self] in self?.translateSelection() }
         KeyboardShortcuts.onKeyDown(for: .screenshot) { [weak self] in
             self?.start()
         }
     }
 
+    private func translateSelection() {
+        guard !isBusy else { return }
+        selectionTask?.cancel()
+        guard AXIsProcessTrusted(), let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            ResultPanel.show(near: nil)
+            return
+        }
+        selectionTask = Task { [weak self] in
+            let text = await SelectionReader.read(from: pid)
+            guard !Task.isCancelled, self?.isBusy == false,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+            ResultPanel.show(near: nil, text: text ?? "")
+        }
+    }
+
     func start() {
+        selectionTask?.cancel()
         if let session {
             session.cancel()
             return
@@ -160,7 +177,7 @@ final class ScreenshotController {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "截图需要「屏幕录制」权限"
-        alert.informativeText = "在系统设置中允许猫猫藏藏录制屏幕，然后重新打开应用。"
+        alert.informativeText = "请在系统设置中允许 \(ScreenCapture.permissionAppName) 录制屏幕，然后重新打开应用。"
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "稍后")
         if alert.runModal() == .alertFirstButtonReturn {
