@@ -47,6 +47,7 @@ struct MosaicCanvasView: NSViewRepresentable {
 final class CanvasInteractiveView: NSView {
     private enum CursorKind {
         case arrow
+        case horizontalResize, verticalResize
         case crosshair
         case openHand
         case closedHand
@@ -83,7 +84,11 @@ final class CanvasInteractiveView: NSView {
     private var arrowGesture: ArrowGesture?
     private var activeSelectionStartPixel: CGPoint?
     private var activeSelectionRectPixel: CGRect?
-    private var activeCropHandle: CropDragHandle?
+    private let cropScroller = CropScroller()
+    private var beforeCropPan: CGSize = .zero
+    private var activeCropHandle: CropDragHandle? {
+        didSet { if activeCropHandle == nil { cropScroller.stop() } }
+    }
     private var cropDragStartLocation: CGPoint = .zero
     private var cropDragStartRect: NormalizedCropRect = .full
     private var hoverPoint: CGPoint?
@@ -129,6 +134,7 @@ final class CanvasInteractiveView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { activeCropHandle = nil }
         focusCanvas()
     }
 
@@ -161,10 +167,27 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let oldScale = effectiveDisplayScale()
+        let readingWidth = readingScale.map { abs($0 - oldScale) < 0.00001 } ?? false
+        let oldRect = currentImageRect()
+        let drawHeight = openViewportSize.height
+        let atBottom = abs(oldRect.minY - bottomOverlayInset) < 26
+        let topRow = (oldRect.maxY - bottomOverlayInset - drawHeight + 14) / max(0.0001, oldScale)
         super.setFrameSize(newSize)
         if state.zoomMode != .fit, let original = state.originalImage {
-            let scale = effectiveDisplayScale()
             let visible = activeVisiblePixelRect(for: original)
+            // Scrolling at reading width isn't a manual zoom. Follow changes in width
+            // without losing the current row or hiding the edge grips.
+            if readingWidth, let next = readingScale {
+                panOffset = fitOffset
+                panOffset.height = atBottom ? (visible.height * next - openViewportSize.height) / 2 + 14 :
+                    (openViewportSize.height - visible.height * next) / 2 - 14 + topRow * next
+                if next != oldScale {
+                    lastZoomMode = .custom(next)
+                    state.zoomMode = lastZoomMode
+                }
+            }
+            let scale = effectiveDisplayScale()
             panOffset = clampedPanOffset(
                 panOffset,
                 imageSize: CGSize(width: visible.width * scale, height: visible.height * scale)
@@ -212,7 +235,10 @@ final class CanvasInteractiveView: NSView {
         }
 
         let visible = activeVisiblePixelRect(for: original)
-        if imageChanged || state.zoomMode == .fit || croppingChanged || cropChanged {
+        if croppingChanged && state.isCropping { beforeCropPan = panOffset }
+        if croppingChanged && !state.isCropping && state.zoomMode != .fit && !cropChanged {
+            panOffset = beforeCropPan
+        } else if imageChanged || state.zoomMode == .fit || cropChanged {
             panOffset = fitOffset
         } else if zoomChanged || multiImageChanged {
             let scale = effectiveDisplayScale()
@@ -317,7 +343,7 @@ final class CanvasInteractiveView: NSView {
     }
 
     private var readingScale: CGFloat? {
-        guard let original = state.originalImage, !state.isCropping, state.currentPDFPage == nil else { return nil }
+        guard let original = state.originalImage, state.currentPDFPage == nil else { return nil }
         return CanvasNavigationMath.readingScale(
             image: activeVisiblePixelRect(for: original).size, viewport: openViewportSize,
             isScrollCapture: state.currentItem?.isScrollCapture == true && state.rotationQuarterTurns.isMultiple(of: 2))
@@ -326,7 +352,12 @@ final class CanvasInteractiveView: NSView {
     private var fitOffset: CGSize {
         guard let scale = readingScale, let original = state.originalImage else { return .zero }
         let height = activeVisiblePixelRect(for: original).height * scale
-        return CGSize(width: 0, height: (openViewportSize.height - height) / 2 - 14)
+        let top = (openViewportSize.height - height) / 2 - 14
+        if state.isCropping, !state.cropRect.isFull {
+            let start = (1 - state.cropRect.y - state.cropRect.height) * height
+            return CGSize(width: 0, height: min(-top, top + start))
+        }
+        return CGSize(width: 0, height: top)
     }
 
     private func brushDiameter(at scale: CGFloat) -> CGFloat {
@@ -550,7 +581,12 @@ final class CanvasInteractiveView: NSView {
             let imageRect = currentImageRect()
             let cropRect = cropViewRect(from: state.draftCropRect, imageRect: imageRect)
             if let handle = cropHandle(at: location, in: cropRect) {
-                return handle == .move ? .openHand : .crosshair
+                switch handle {
+                case .left, .right: return .horizontalResize
+                case .top, .bottom: return .verticalResize
+                case .move: return .openHand
+                default: return .crosshair
+                }
             }
             return .arrow
         }
@@ -563,6 +599,8 @@ final class CanvasInteractiveView: NSView {
     private func applyCursor(_ kind: CursorKind) {
         switch kind {
         case .arrow: NSCursor.arrow.set()
+        case .horizontalResize: NSCursor.resizeLeftRight.set()
+        case .verticalResize: NSCursor.resizeUpDown.set()
         case .crosshair: NSCursor.crosshair.set()
         case .openHand: NSCursor.openHand.set()
         case .closedHand: NSCursor.closedHand.set()
@@ -793,6 +831,14 @@ final class CanvasInteractiveView: NSView {
     }
 
     private func drawCropOverlay(in imageRect: CGRect) {
+        let opening = CGRect(x: 0, y: bottomOverlayInset, width: bounds.width, height: openViewportSize.height)
+        let visible = imageRect.intersection(opening.insetBy(dx: 14, dy: 14))
+        if readingScale != nil, !visible.isEmpty {
+            state.cropViewport = NormalizedCropRect(
+                x: (visible.minX - imageRect.minX) / imageRect.width,
+                y: (visible.minY - imageRect.minY) / imageRect.height,
+                width: visible.width / imageRect.width, height: visible.height / imageRect.height)
+        } else { state.cropViewport = nil }
         let cropBox = cropViewRect(from: state.draftCropRect, imageRect: imageRect)
 
         // Dim outside areas inside imageRect
@@ -846,17 +892,24 @@ final class CanvasInteractiveView: NSView {
         handlePath.line(to: CGPoint(x: cropBox.maxX, y: cropBox.maxY))
         handlePath.line(to: CGPoint(x: cropBox.maxX, y: cropBox.maxY - cornerLen))
 
-        // Mid-edge grips
+        let exposed = cropBox.intersection(opening)
+        let midX = exposed.isNull ? cropBox.midX : exposed.midX
+        let midY = exposed.isNull ? cropBox.midY : exposed.midY
         let edgeLen: CGFloat = min(14, min(cropBox.width, cropBox.height) * 0.22)
-        handlePath.move(to: CGPoint(x: cropBox.midX - edgeLen * 0.5, y: cropBox.maxY))
-        handlePath.line(to: CGPoint(x: cropBox.midX + edgeLen * 0.5, y: cropBox.maxY))
-        handlePath.move(to: CGPoint(x: cropBox.midX - edgeLen * 0.5, y: cropBox.minY))
-        handlePath.line(to: CGPoint(x: cropBox.midX + edgeLen * 0.5, y: cropBox.minY))
-        handlePath.move(to: CGPoint(x: cropBox.minX, y: cropBox.midY - edgeLen * 0.5))
-        handlePath.line(to: CGPoint(x: cropBox.minX, y: cropBox.midY + edgeLen * 0.5))
-        handlePath.move(to: CGPoint(x: cropBox.maxX, y: cropBox.midY - edgeLen * 0.5))
-        handlePath.line(to: CGPoint(x: cropBox.maxX, y: cropBox.midY + edgeLen * 0.5))
+        handlePath.move(to: CGPoint(x: midX - edgeLen * 0.5, y: cropBox.maxY))
+        handlePath.line(to: CGPoint(x: midX + edgeLen * 0.5, y: cropBox.maxY))
+        handlePath.move(to: CGPoint(x: midX - edgeLen * 0.5, y: cropBox.minY))
+        handlePath.line(to: CGPoint(x: midX + edgeLen * 0.5, y: cropBox.minY))
+        handlePath.move(to: CGPoint(x: cropBox.minX, y: midY - edgeLen * 0.5))
+        handlePath.line(to: CGPoint(x: cropBox.minX, y: midY + edgeLen * 0.5))
+        handlePath.move(to: CGPoint(x: cropBox.maxX, y: midY - edgeLen * 0.5))
+        handlePath.line(to: CGPoint(x: cropBox.maxX, y: midY + edgeLen * 0.5))
 
+        NSColor.black.withAlphaComponent(0.55).setStroke()
+        let thickness = handlePath.lineWidth
+        handlePath.lineWidth = thickness + 2
+        handlePath.stroke()
+        handlePath.lineWidth = thickness
         NSColor.white.setStroke()
         handlePath.stroke()
     }
@@ -980,7 +1033,7 @@ final class CanvasInteractiveView: NSView {
             let cropBox = cropViewRect(from: state.draftCropRect, imageRect: rect)
             if let handle = cropHandle(at: location, in: cropBox) {
                 activeCropHandle = handle
-                cropDragStartLocation = location
+                cropDragStartLocation = CGPoint(x: location.x - rect.minX, y: location.y - rect.minY)
                 cropDragStartRect = state.draftCropRect
                 updateCursorIfNeeded(for: location)
             }
@@ -1053,22 +1106,13 @@ final class CanvasInteractiveView: NSView {
         )
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        let location = convert(event.locationInWindow, from: nil)
-        previousHoverPoint = hoverPoint
-        hoverPoint = location
-
-        if isPanning {
-            continuePan(to: location)
-            return
-        }
-
+    private func updateCrop(at location: CGPoint) {
         if state.isCropping, let handle = activeCropHandle, let original = state.originalImage {
             let imageRect = currentImageRect()
             guard imageRect.width > 0, imageRect.height > 0 else { return }
             let deltaNorm = CGSize(
-                width: (location.x - cropDragStartLocation.x) / imageRect.width,
-                height: (location.y - cropDragStartLocation.y) / imageRect.height
+                width: (location.x - imageRect.minX - cropDragStartLocation.x) / imageRect.width,
+                height: (location.y - imageRect.minY - cropDragStartLocation.y) / imageRect.height
             )
             let ratio = state.cropAspectPreset.targetAspectRatio(
                 originalWidth: original.width,
@@ -1083,6 +1127,35 @@ final class CanvasInteractiveView: NSView {
                 imageHeight: CGFloat(original.height)
             )
             needsDisplay = true
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let location = convert(event.locationInWindow, from: nil)
+        previousHoverPoint = hoverPoint
+        hoverPoint = location
+
+        if isPanning {
+            continuePan(to: location)
+            return
+        }
+
+        if let handle = activeCropHandle {
+            updateCrop(at: location)
+            if readingScale != nil, handle != .left, handle != .right,
+               handle != .move || cropDragStartRect.height < 1 {
+                let lower = bottomOverlayInset + 10
+                let upper = max(lower, bounds.height - topOverlayInset - 10)
+                cropScroller.follow(y: location.y, range: lower...upper) { [weak self] dy in
+                    guard let self, activeCropHandle != nil else { return }
+                    guard window?.isKeyWindow == true, NSEvent.pressedMouseButtons & 1 != 0 else {
+                        cropScroller.stop()
+                        return
+                    }
+                    applyPanDelta(CGSize(width: 0, height: -dy))
+                    if let hoverPoint { updateCrop(at: hoverPoint) }
+                }
+            }
             return
         }
 
@@ -1164,6 +1237,7 @@ final class CanvasInteractiveView: NSView {
         }
 
         if activeCropHandle != nil {
+            updateCrop(at: convert(event.locationInWindow, from: nil))
             activeCropHandle = nil
             updateCursorIfNeeded(for: convert(event.locationInWindow, from: nil))
             return
@@ -1304,9 +1378,11 @@ final class CanvasInteractiveView: NSView {
 
         switch action {
         case .zoom(let factor):
+            guard activeCropHandle == nil else { return }
             zoom(to: effectiveDisplayScale() * factor, around: anchor)
         case .pan(let delta):
             applyPanDelta(delta)
+            if activeCropHandle != nil { updateCrop(at: anchor) }
         case .ignore:
             break
         }

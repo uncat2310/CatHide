@@ -285,3 +285,40 @@ public struct Trim: Equatable, Sendable {
         return bottom
     }
 }
+
+extension Trim {
+    public enum Edge: CaseIterable, Sendable { case left, right, top, bottom }
+
+    /// All drag distances refer to the visible, stitched image, in original pixels.
+    public func trimming(_ edge: Edge, by pixels: Int, width: Int, height originalHeight: Int) -> Trim {
+        var next = self
+        let minWidth = min(24, right - left)
+        let minHeight = min(24, height)
+        switch edge {
+        case .left: next.left = max(0, min(right - minWidth, left + pixels))
+        case .right: next.right = min(width, max(left + minWidth, right + pixels))
+        case .top, .bottom:
+            // Map both directions through previous cuts, including reopening an end trim.
+            var page = self
+            page.top = 0
+            page.bottom = originalHeight
+            let before = page.bands.reduce(0) { $0 + max(0, min(top, $1.upperBound) - $1.lowerBound) }
+            if edge == .top {
+                let row = max(0, min(before + height - minHeight, before + pixels))
+                next.top = row == 0 ? 0 : page.sourceY(row)
+            } else {
+                let row = min(page.height, max(before + minHeight, before + height + pixels))
+                next.bottom = row == page.height ? originalHeight : page.sourceY(row - 1) + 1
+            }
+        }
+        return next
+    }
+
+    public func removingRows(_ rows: Range<Int>) -> Trim {
+        let lo = max(0, rows.lowerBound), hi = min(height, rows.upperBound)
+        guard hi > lo, hi - lo < height else { return self }
+        var next = self
+        next.cuts.append(sourceY(lo)..<(sourceY(hi - 1) + 1))
+        return next
+    }
+}

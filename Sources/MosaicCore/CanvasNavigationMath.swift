@@ -265,8 +265,8 @@ public extension CanvasNavigationMath {
         NormalizedCropRect(
             x: max(0, min(1, crop.y)),
             y: max(0, min(1, 1.0 - crop.x - crop.width)),
-            width: max(0.01, min(1, crop.height)),
-            height: max(0.01, min(1, crop.width))
+            width: crop.height,
+            height: crop.width
         )
     }
 
@@ -307,100 +307,45 @@ public extension CanvasNavigationMath {
         imageHeight: CGFloat,
         minSize: CGFloat = 0.06
     ) -> NormalizedCropRect {
-        let clampedMin = max(0.02, min(0.5, minSize))
-
+        guard imageWidth > 0, imageHeight > 0 else { return start }
         if handle == .move {
-            let nx = max(0, min(1 - start.width, start.x + deltaNormalized.width))
-            let ny = max(0, min(1 - start.height, start.y + deltaNormalized.height))
-            return NormalizedCropRect(x: nx, y: ny, width: start.width, height: start.height)
+            return NormalizedCropRect(
+                x: max(0, min(1 - start.width, start.x + deltaNormalized.width)),
+                y: max(0, min(1 - start.height, start.y + deltaNormalized.height)),
+                width: start.width, height: start.height)
         }
 
-        var left = start.x
-        var right = start.x + start.width
-        var bottom = start.y
-        var top = start.y + start.height
-
+        // Bound the minimum in pixels. Six percent of a 100,000-row page is 6,000 rows.
+        let minimum = min(24, max(1, minSize * min(imageWidth, imageHeight)))
+        let ratio = (aspectRatio ?? 0) * imageHeight / imageWidth
+        let minW = min(start.width, minimum / imageWidth * (ratio > 0 ? min(1, ratio) : 1))
+        let minH = min(start.height, minimum / imageHeight / max(1, ratio))
         let movesLeft = handle == .left || handle == .topLeft || handle == .bottomLeft
         let movesRight = handle == .right || handle == .topRight || handle == .bottomRight
         let movesBottom = handle == .bottom || handle == .bottomLeft || handle == .bottomRight
         let movesTop = handle == .top || handle == .topLeft || handle == .topRight
 
-        if movesLeft {
-            left = max(0, min(right - clampedMin, start.x + deltaNormalized.width))
-        }
-        if movesRight {
-            right = min(1, max(left + clampedMin, start.x + start.width + deltaNormalized.width))
-        }
-        if movesBottom {
-            bottom = max(0, min(top - clampedMin, start.y + deltaNormalized.height))
-        }
-        if movesTop {
-            top = min(1, max(bottom + clampedMin, start.y + start.height + deltaNormalized.height))
+        var left = start.x, right = start.x + start.width
+        var bottom = start.y, top = start.y + start.height
+        if movesLeft { left = max(0, min(right - minW, left + deltaNormalized.width)) }
+        if movesRight { right = min(1, max(left + minW, right + deltaNormalized.width)) }
+        if movesBottom { bottom = max(0, min(top - minH, bottom + deltaNormalized.height)) }
+        if movesTop { top = min(1, max(bottom + minH, top + deltaNormalized.height)) }
+        guard ratio > 0 else {
+            return NormalizedCropRect(x: left, y: bottom, width: right - left, height: top - bottom)
         }
 
-        if let aspectRatio, aspectRatio > 0, imageWidth > 0, imageHeight > 0 {
-            let normRatio = aspectRatio * (imageHeight / imageWidth)
-            var w = right - left
-            var h = top - bottom
-
-            if (movesLeft || movesRight) && !(movesTop || movesBottom) {
-                h = w / normRatio
-                let midY = (bottom + top) * 0.5
-                bottom = max(0, min(1 - h, midY - h * 0.5))
-                top = bottom + h
-                if top > 1 {
-                    top = 1
-                    h = top - bottom
-                    w = h * normRatio
-                    if movesLeft { left = right - w } else { right = left + w }
-                }
-            } else if (movesTop || movesBottom) && !(movesLeft || movesRight) {
-                w = h * normRatio
-                let midX = (left + right) * 0.5
-                left = max(0, min(1 - w, midX - w * 0.5))
-                right = left + w
-                if right > 1 {
-                    right = 1
-                    w = right - left
-                    h = w / normRatio
-                    if movesBottom { bottom = top - h } else { top = bottom + h }
-                }
-            } else {
-                // Corner drag: preserve anchored opposite corner
-                let maxW = movesLeft ? right : (1 - left)
-                let maxH = movesBottom ? top : (1 - bottom)
-                if w / max(0.0001, h) > normRatio {
-                    h = w / normRatio
-                } else {
-                    w = h * normRatio
-                }
-                if w > maxW {
-                    w = maxW
-                    h = w / normRatio
-                }
-                if h > maxH {
-                    h = maxH
-                    w = h * normRatio
-                }
-                if w < clampedMin {
-                    w = clampedMin
-                    h = w / normRatio
-                }
-                if h < clampedMin {
-                    h = clampedMin
-                    w = h * normRatio
-                }
-                if movesLeft { left = right - w } else { right = left + w }
-                if movesBottom { bottom = top - h } else { top = bottom + h }
-            }
-        }
-
-        return NormalizedCropRect(
-            x: max(0, left),
-            y: max(0, bottom),
-            width: max(clampedMin, min(1 - left, right - left)),
-            height: max(clampedMin, min(1 - bottom, top - bottom))
-        )
+        // Constrain both axes together to keep the opposite edge/corner anchored.
+        let horizontal = movesLeft || movesRight, vertical = movesTop || movesBottom
+        let maxW = movesLeft ? right : (movesRight ? 1 - left : 1)
+        let maxH = movesBottom ? top : (movesTop ? 1 - bottom : 1)
+        let requested = max(horizontal ? right - left : 0, vertical ? (top - bottom) * ratio : 0)
+        let w = min(maxW, maxH * ratio, max(requested, minW, minH * ratio))
+        let h = w / ratio
+        if movesLeft { left = right - w }
+        if movesBottom { bottom = top - h }
+        if !horizontal { left = min(1 - w, (left + right - w) / 2) }
+        if !vertical { bottom = min(1 - h, (bottom + top - h) / 2) }
+        return NormalizedCropRect(x: max(0, left), y: max(0, bottom), width: w, height: h)
     }
 }
-

@@ -216,7 +216,27 @@ struct LiquidGlassDragLens: View {
     }
 }
 
+/// Only over the editor image. Keep text readable against white pages in dark
+/// mode and dark photos in light mode. Panels and text results use regular glass.
+private struct EditorGlass: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 26.0, *), !reduceTransparency, contrast == .standard {
+            content
+                .background(scheme == .dark ? Color.black.opacity(0.58) : Color.white.opacity(0.52), in: Capsule())
+                .glassEffect(.clear, in: Capsule())
+        } else {
+            content.floatingGlassCapsule()
+        }
+    }
+}
+
 extension View {
+    func editorGlassCapsule() -> some View { modifier(EditorGlass()) }
+
     @ViewBuilder
     private func floatingGlass<S: InsettableShape>(in shape: S) -> some View {
         if #available(macOS 26.0, *) {
