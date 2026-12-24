@@ -35,6 +35,42 @@ final class DetectionHelperTests: XCTestCase {
         XCTAssertEqual(OCRWire.readResponse(from: out.fileHandleForReading)?.masks, [s])
     }
 
+    func testWorkerSeparatesJobsAndForgetsPreviousPixels() throws {
+        var worker = OCRWire.Worker()
+        func ask(_ image: CGImage, _ job: OCRJob) throws -> RecognizedPage {
+            let pipe = Pipe()
+            let data = try OCRWire.request(for: image, job: job)
+            let writer = pipe.fileHandleForWriting
+            DispatchQueue.global().async {
+                try? writer.write(contentsOf: data)
+                try? writer.close()
+            }
+            let reply = try XCTUnwrap(try worker.readAnswer(from: pipe.fileHandleForReading))
+            let output = Pipe()
+            try output.fileHandleForWriting.write(contentsOf: reply)
+            try output.fileHandleForWriting.close()
+            return try XCTUnwrap(OCRWire.readResponse(from: output.fileHandleForReading))
+        }
+        let phone = phoneImage()
+        let blank = try XCTUnwrap(CGContext(data: nil, width: phone.width, height: phone.height,
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        blank.setFillColor(.white)
+        blank.fill(CGRect(x: 0, y: 0, width: phone.width, height: phone.height))
+        let clean = try XCTUnwrap(blank.makeImage())
+        let first = try ask(phone, .privacy)
+        XCTAssertEqual(first.masks.map(\.kind), [.phone])
+        XCTAssertTrue(first.lines.isEmpty)
+        let translation = try ask(phone, .translation)
+        XCTAssertTrue(translation.masks.isEmpty)
+        XCTAssertFalse(translation.lines.isEmpty)
+        XCTAssertTrue(try ask(phone, .reading).masks.isEmpty)
+        XCTAssertEqual(try ask(phone, .privacy).masks, first.masks)
+        XCTAssertTrue(try ask(clean, .privacy).masks.isEmpty)
+        XCTAssertTrue(try ask(clean, .reading).lines.isEmpty)
+        XCTAssertEqual(try ask(phone, .privacy).masks, first.masks)
+    }
+
     /// The built helper answers over the pipe and exits once its input is closed.
     func testHelperProcess() throws {
         let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()

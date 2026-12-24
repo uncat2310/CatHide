@@ -40,15 +40,21 @@ struct SmartCompressSheet: View {
                 }
             }
 
-            Toggle(isOn: $halveSize) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("宽高减半")
-                    Text(halveHint)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            if let rendered, min(rendered.width, rendered.height) < 2 {
+                Text("宽或高仅 1 像素，保留原尺寸")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle(isOn: $halveSize) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("宽高减半")
+                        Text(halveHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .toggleStyle(.checkbox)
             }
-            .toggleStyle(.checkbox)
 
             HStack {
                 Text("保留原文件")

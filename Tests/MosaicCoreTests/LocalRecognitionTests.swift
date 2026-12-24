@@ -3,6 +3,29 @@ import AppKit
 import XCTest
 
 final class LocalRecognitionTests: XCTestCase {
+    func testToolbarLabelsLeaveMenuIconsAndDropdownsAlone() throws {
+        func labels(_ text: String, _ positions: [Int?]) -> [RecognizedPage.Line] {
+            let boxes = positions.map { x in x.map { CGRect(x: $0, y: 0, width: 8, height: 20) } }
+            return RecognizedPage.translationLabels(OCRRun(text: text,
+                frame: OCRBox(CGRect(x: 0, y: 0, width: 136, height: 20)),
+                score: 1, confidence: [], glyphs: boxes))
+        }
+        let menu = labels("  Edit  View  ", [nil,nil,20,28,36,44,nil,nil,84,92,100,108,nil,nil])
+        XCTAssertEqual(menu.map(\.text), ["Edit", "View"])
+        XCTAssertGreaterThan(menu[0].rect.minX, 16)
+        XCTAssertLessThan(menu[0].rect.maxX, 57)
+        XCTAssertGreaterThan(menu[1].rect.minX, 80)
+        XCTAssertLessThan(menu[1].rect.maxX, 121)
+        let one = try XCTUnwrap(labels("① Theme ✓", [8,nil,32,40,48,56,64,nil,90]).first)
+        XCTAssertEqual(one.text, "Theme")
+        XCTAssertGreaterThan(one.rect.minX, 22)
+        XCTAssertLessThan(one.rect.maxX, 86)
+        XCTAssertEqual(labels("New  York", [4,12,20,nil,nil,38,46,54,62]).map(\.text), ["New  York"])
+        XCTAssertEqual(labels("5 stars", [5,nil,22,30,38,46,54]).first?.text, "5 stars")
+        let language = try XCTUnwrap(labels("文A English", [1,9,nil,24,32,40,48,56,64,72]).first)
+        XCTAssertLessThan(language.rect.maxX, 84)
+    }
+
     func testTextAndTableOnTheSamePixels() throws {
         let image = makeTextImage(["商品             库存             价格", "苹果              12               8.50", "茶叶              31              19.00"],
                                   width: 600, lineHeight: 58)

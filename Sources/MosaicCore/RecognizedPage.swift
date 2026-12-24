@@ -57,9 +57,16 @@ public struct RecognizedPage: Codable, Sendable {
         return request.results ?? []
     }
 
+    static func recognize(_ image: CGImage) throws -> [OCRRun] {
+        try models.read(image)
+    }
+
     static func local(_ image: CGImage, job: OCRJob) throws -> Self {
+        try assemble(image, job: job, runs: recognize(image))
+    }
+
+    static func assemble(_ image: CGImage, job: OCRJob, runs: [OCRRun]) throws -> Self {
         let size = CGSize(width: image.width, height: image.height)
-        let runs = try models.read(image)
         let bars = job == .translation ? [] : try barcodes(in: image)
         var page = Self()
         if job == .privacy {
@@ -79,46 +86,78 @@ public struct RecognizedPage: Codable, Sendable {
             page.review = table.review
             page.codes = bars.compactMap(\.payloadStringValue)
         }
-        for run in runs {
-            var text = run.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            var box = run.rect
-            if job == .translation {
-                guard let begin = text.firstIndex(where: { $0.isLetter || $0.isNumber }),
-                      text.contains(where: \.isLetter) else { continue }
-                var skipped = 0
-                if begin > text.startIndex && text[..<begin].last?.isWhitespace == true {
-                    skipped = text[..<begin].utf16.count
-                    text = String(text[begin...])
-                }
-                // OCR occasionally returns the translation symbol or a
-                // magnifying glass as text in the same run as the label.
-                // Leave that glyph in the screenshot and translate the label.
-                let parts = text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-                var icon = false
-                if parts.count == 2 {
-                    let first = parts[0], next = parts[1].lowercased()
-                    icon = ["文A", "A文", "译A", "A译"].contains(String(first)) ||
-                        (["Q", "O", "⌕"].contains(String(first)) && ["search", "filter", "find", "搜索"].contains(where: next.hasPrefix))
-                    if icon {
-                        skipped += text[..<parts[1].startIndex].utf16.count
-                        text = String(parts[1])
-                    }
-                }
-                // A menu icon can be inside the detector's line box even when
-                // the recognizer emitted no character for it. Keep its pixels.
-                if let first = run.glyphs.dropFirst(skipped).compactMap({ $0 }).first,
-                   first.minX - box.minX > box.height * (icon ? 0.25 : 0.65) {
-                    let start = first.minX - box.height * (icon ? 0.04 : 0.20)
-                    box = CGRect(x: start, y: box.minY, width: box.maxX - start, height: box.height)
-                }
-            }
-            box = box.intersection(CGRect(origin: .zero, size: size))
-            guard !box.isEmpty else { continue }
+        func append(_ text: String, in rect: CGRect) {
+            var box = rect.intersection(CGRect(origin: .zero, size: size))
+            guard !text.isEmpty, !box.isEmpty else { return }
             box.origin.y = size.height - box.maxY
             page.lines.append(Line(text: text, rect: box))
         }
+        for run in runs {
+            if job == .translation {
+                for label in Self.translationLabels(run) { append(label.text, in: label.rect) }
+            } else {
+                append(run.text.trimmingCharacters(in: .whitespacesAndNewlines), in: run.rect)
+            }
+        }
         return page
+    }
+
+    /// A single OCR run may span adjacent buttons. Keep glyph offsets in the
+    /// original UTF-16 string, including leading whitespace and wide characters.
+    static func translationLabels(_ run: OCRRun) -> [Line] {
+        let words = run.text.split(whereSeparator: \.isWhitespace)
+        guard let first = words.first, let last = words.last else { return [] }
+        let box = run.rect, h = box.height
+        let horizontal = abs(run.frame.angle) < 0.18 && run.glyphs.count == run.text.utf16.count
+        func glyph(_ i: Int) -> CGRect? {
+            horizontal && run.glyphs.indices.contains(i) ? run.glyphs[i] : nil
+        }
+        var ranges: [Range<String.Index>] = []
+        var start = first.startIndex
+        if horizontal, run.text.contains("  ") {
+            for (a, b) in zip(words, words.dropFirst()) where run.text[a.endIndex..<b.startIndex].count > 1 {
+                if let left = glyph(a.endIndex.utf16Offset(in: run.text) - 1),
+                   let right = glyph(b.startIndex.utf16Offset(in: run.text)),
+                   right.minX - left.maxX > 0.8 * h {
+                    ranges.append(start..<a.endIndex)
+                    start = b.startIndex
+                }
+            }
+        }
+        ranges.append(start..<last.endIndex)
+        return ranges.compactMap { range in
+            var label = run.text[range]
+            guard label.contains(where: \.isLetter) else { return nil }
+            let parts = label.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+            if parts.count == 2 {
+                let token = parts[0], next = parts[1].lowercased()
+                let icon = token.allSatisfy { !$0.isLetter && !$0.isWholeNumber }
+                    || ["文A", "A文", "译A", "A译"].contains(String(token))
+                    || (token.count == 1 && "①②③④⑤⑥⑦⑧⑨⑩".contains(token))
+                    || (["Q", "O", "⌕"].contains(String(token)) && ["search", "filter", "find", "搜索"].contains(where: next.hasPrefix))
+                if icon { label = parts[1] }
+            }
+            let dropdown = label.count <= 28 && label.last.map { "✓√⌄▾▼⌃▴".contains($0) } == true
+            if dropdown {
+                label = label.dropLast()
+                while label.last?.isWhitespace == true { label = label.dropLast() }
+            }
+            guard label.contains(where: \.isLetter) else { return nil }
+            var x0 = box.minX, x1 = box.maxX
+            if let left = glyph(label.startIndex.utf16Offset(in: run.text)),
+               label.startIndex != first.startIndex || left.minX - x0 > h * 0.65 {
+                x0 = max(x0, left.minX - h * 0.08)
+            }
+            if let right = glyph(label.endIndex.utf16Offset(in: run.text) - 1),
+               label.endIndex != last.endIndex || label.startIndex != first.startIndex
+                    || (label.count <= 28 && x1 - right.maxX > h * 0.6) {
+                // A recognised chevron shares its estimated boundary with
+                // the last letter. Keep the cut in the gap before the icon.
+                x1 = min(x1, right.maxX + h * (dropdown ? -0.12 : 0.06))
+            }
+            guard x1 > x0 else { return nil }
+            return Line(text: String(label), rect: CGRect(x: x0, y: box.minY, width: x1 - x0, height: h))
+        }
     }
 
     /// Row text alone is ambiguous (e.g. identical line items in a receipt).

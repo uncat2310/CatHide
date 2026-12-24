@@ -94,9 +94,23 @@ public struct TranslationBlock: Sendable {
     /// table cells and neighbouring columns independently addressable.
     public static func paragraphs(_ input: [Self]) -> [Self] {
         var output: [Self] = []
-        for line in input.sorted(by: { $0.rect.midY > $1.rect.midY }) {
-            let r = line.rect
+        for original in input.sorted(by: { $0.rect.midY > $1.rect.midY }) {
+            var line = original
+            var r = line.rect
             guard r.width > 0, r.height > 0 else { continue }
+            // Superscripts can make the detector include the line above in
+            // a short trailing fragment. Keep its centre and match the peer.
+            if line.rows.count == 1, r.width < 3 * r.height {
+                for block in output.reversed() {
+                    guard let peer = block.rows.last, peer.height * 1.45 < r.height,
+                          abs(peer.minX - r.minX) < peer.height * 0.55,
+                          peer.midY - r.midY > peer.height * 0.6, peer.intersects(r) else { continue }
+                    r.origin.y = r.midY - peer.height / 2
+                    r.size.height = peer.height
+                    line = Self(text: original.text, rect: r)
+                    break
+                }
+            }
             let candidate = output.indices.reversed().first { index in
                 guard let p = output[index].rows.last else { return false }
                 let h = p.height
@@ -197,7 +211,8 @@ public enum TranslationLayout {
         let rect = box.integral.intersection(bounds)
         guard rect.width >= 1, rect.height >= 1,
               let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        let x0 = Int(rect.minX), x1 = Int(rect.maxX), y0 = Int(rect.minY), y1 = Int(rect.maxY)
+        var x0 = Int(rect.minX)
+        let x1 = Int(rect.maxX), y0 = Int(rect.minY), y1 = Int(rect.maxY)
         func pixel(_ x: Int, _ y: Int) -> ColorSample {
             let j = (ctx.height - 1 - min(ctx.height - 1, max(0, y))) * ctx.bytesPerRow + 4 * x
             return ColorSample(r: CGFloat(bytes[j]) / 255, g: CGFloat(bytes[j+1]) / 255, b: CGFloat(bytes[j+2]) / 255)
@@ -207,15 +222,12 @@ public enum TranslationLayout {
             let values = stride(from: x0, to: x1, by: dx).map { pixel($0, y) }.sorted { $0.luminance < $1.luminance }
             return values[values.count/2]
         }
-        let top = edge(y1), bottom = edge(y0 - 1)
         var samples: [ColorSample] = []
         for y in stride(from: y0, to: y1, by: max(1, (y1-y0)/32)) {
             for x in stride(from: x0, to: x1, by: dx) { samples.append(pixel(x,y)) }
         }
         samples.sort { $0.luminance < $1.luminance }
         let bg = samples[samples.count/2]
-        let above = top.distance(to: bg) < 0.12 ? top : bg
-        let below = bottom.distance(to: bg) < 0.12 ? bottom : bg
         var ink = bg.luminance > 0.5 ? samples[samples.count/25] : samples[samples.count-1-samples.count/25]
         if ink.distance(to: bg) < 0.26 {
             let white: CGFloat = bg.luminance < 0.5 ? 1 : 0
@@ -231,6 +243,16 @@ public enum TranslationLayout {
         }
         var textRows = y0..<y1
         func hasInk(_ x: Int) -> Bool { textRows.contains { partOfGlyph(pixel(x,$0)) } }
+        // OCR padding can include the right rim of a radio button. A
+        // control continues outside the box, with a clear gap before text.
+        // Trimming all labels by character estimates clips wide initials.
+        let reach = max(3, (y1 - y0) / 4)
+        if x0 >= reach, hasInk(x0), hasInk(x0 - 1), hasInk(x0 - reach),
+           let end = (x0..<min(x1, x0 + reach)).first(where: { !hasInk($0) }),
+           let body = (end..<min(x1, x0 + 3 * reach)).first(where: hasInk),
+           body - end >= max(2, (y1 - y0) / 8) {
+            x0 = body - 1
+        }
         func hasInkOnRow(_ y: Int) -> Bool {
             let count = (x0..<x1).reduce(0) { $0 + (partOfGlyph(pixel($1,y)) ? 1 : 0) }
             return count > 0 && count * 4 < (x1-x0) * 3
@@ -294,6 +316,11 @@ public enum TranslationLayout {
             }
         }
         let wipe = CGRect(x:left, y:low, width:last-left, height:high-low)
+        // A padded OCR box may span a whole toolbar. Sample beside the glyphs
+        // being replaced so the neighbouring page doesn't bleed into the bar.
+        let top = edge(high), bottom = edge(low - 1)
+        let above = top.distance(to: bg) < 0.12 ? top : bg
+        let below = bottom.distance(to: bg) < 0.12 ? bottom : bg
         let inkHeight = CGFloat(high - low)
         let typeSize = min(rect.height * 0.80, max(rect.height * 0.52, inkHeight * 1.14))
         let layout = CGRect(x:CGFloat(start), y:CGFloat(low) + (inkHeight - rect.height) / 2,

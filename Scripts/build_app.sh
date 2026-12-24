@@ -76,6 +76,13 @@ echo "==> Preparing executables for macOS SDK $SDK_VER..."
 for EXECUTABLE in "$BIN_NAME" CatHideOCR CatHideUpdate; do
     DEST="$BUILD_BUNDLE/Contents/MacOS/$EXECUTABLE"
     cp "$(dirname "$BIN_PATH")/$EXECUTABLE" "$DEST"
+    # Text recognition must use the bundled CPU models. Even a short Vision
+    # text request can trigger substantial system model compilation.
+    IMPORTS="$(xcrun nm -arch all -u "$DEST")"
+    if grep -Eq 'VNRecognizeTextRequest|Recognize(Text|Documents)Request|VisionKit[0-9]+ImageAnalyzer' <<<"$IMPORTS"; then
+        echo "Error: unexpected system text recognizer in $EXECUTABLE" >&2
+        exit 1
+    fi
     xcrun strip -S -x "$DEST"
     xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$DEST" "$DEST"
 done
@@ -117,9 +124,9 @@ cat > "$BUILD_BUNDLE/Contents/Info.plist" << 'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.1</string>
+    <string>2.0.2</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>12</string>
     <key>CatHideGitHubRepo</key>
     <string>uncat2310/CatHide</string>
     <key>LSHasLocalizedDisplayName</key>

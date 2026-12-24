@@ -1,21 +1,60 @@
+import CryptoKit
 import MosaicCore
 import NaturalLanguage
 import Security
 import SwiftUI
 
+/// Only completed Index-Translate batches can be reused across selections. The
+/// digest covers the target language, line order and exact text sent. No bitmap,
+/// source string, custom endpoint or credential is held here.
+actor RecentTranslations {
+    typealias Key = SHA256.Digest
+    static let shared = RecentTranslations()
+    private var replies: [Key: (expiry: ContinuousClock.Instant, lines: [String])] = [:]
+
+    func lookup(_ key: Key, now: ContinuousClock.Instant = .now) -> [String]? {
+        guard let hit = replies[key], hit.expiry > now else { return nil }
+        return hit.lines
+    }
+
+    func store(_ lines: [String], for key: Key) {
+        guard !Task.isCancelled, !lines.isEmpty, lines.count <= 128,
+              lines.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              lines.reduce(0, { $0 + $1.utf8.count }) <= 16_384 else { return }
+        if replies.isEmpty {
+            Task {
+                while let next = replies.values.map(\.expiry).min() {
+                    try? await Task.sleep(until: next, clock: .continuous)
+                    replies = replies.filter { $0.value.expiry > .now }
+                }
+            }
+        } else if replies.count == 4, replies[key] == nil,
+                  let oldest = replies.min(by: { $0.value.expiry < $1.value.expiry }) {
+            replies.removeValue(forKey: oldest.key)
+        }
+        replies[key] = (.now + .seconds(45), lines)
+    }
+}
+
 struct TranslationService: Sendable {
     enum Problem: LocalizedError {
         case message(String)
+        case serverBusy
         var errorDescription: String? {
             switch self {
             case .message(let text): text
+            case .serverBusy: "翻译服务暂不可用"
             }
         }
     }
     enum Provider: String, CaseIterable {
-        case apple = "Apple 翻译"
         case index = "哔哩哔哩 Index-Translate"
+        case apple = "Apple 翻译"
         case custom = "自定义 OpenAI 兼容接口"
+
+        static func preferred(in defaults: UserDefaults) -> Self {
+            defaults.string(forKey: "translate.provider").flatMap(Self.init(rawValue:)) ?? .index
+        }
     }
     static let endpoints = [
         ("Ollama", "http://localhost:11434/v1"),
@@ -30,7 +69,7 @@ struct TranslationService: Sendable {
         ("OpenRouter", "https://openrouter.ai/api/v1"),
     ]
 
-    var provider = Provider.apple
+    var provider = Provider.index
     var base = "http://localhost:11434/v1"
     var model = ""
     var vision = false
@@ -38,7 +77,7 @@ struct TranslationService: Sendable {
     static var current: Self {
         let d = UserDefaults.standard
         return Self(
-            provider: Provider(rawValue: d.string(forKey: "translate.provider") ?? "") ?? .apple,
+            provider: .preferred(in: d),
             base: d.string(forKey: "translate.url") ?? "http://localhost:11434/v1",
             model: d.string(forKey: "translate.model") ?? "", vision: d.bool(forKey: "translate.vision"),
             thinking: d.bool(forKey: "translate.thinking"))
@@ -147,13 +186,15 @@ struct TranslationService: Sendable {
         var body: [String: Any] = ["model": name, "stream": stream, "messages": [message]]
         if provider == .index || thinking { body["enable_thinking"] = provider == .custom && thinking }
         if provider == .index {
-            body["max_tokens"] = 4096
+            body["max_tokens"] = prompt.count < 700 ? 2048 : 4096
             body["temperature"] = 0
         }
         var request = try makeRequest("chat/completions", body: body)
         request.timeoutInterval = 90
         do {
-            return try await response(request, partial: partial, onLine: onLine)
+            return try await withGatewayRetry {
+                try await response(request, partial: partial, onLine: onLine)
+            }
         } catch Unsupported.streaming where stream && provider == .custom {
             // Retry only if a custom endpoint explicitly rejected streaming.
             // Never replay a successful request or a broken stream.
@@ -165,6 +206,22 @@ struct TranslationService: Sendable {
     }
 
     private enum Unsupported: Error { case streaming }
+
+    enum GatewayTimeout: Error { case noResponse }
+
+    // HTTP 408/504 arrives before the first translated byte. Let the other
+    // batches continue streaming. Never replay a partial stream or a paid API.
+    func withGatewayRetry(_ send: () async throws -> String) async throws -> String {
+        for attempt in 0...1 {
+            try Task.checkCancellation()
+            do { return try await send() }
+            catch is GatewayTimeout {
+                guard provider == .index, attempt == 0 else { break }
+                try await Task.sleep(for: .milliseconds(350))
+            }
+        }
+        throw URLError(.timedOut)
+    }
 
     private func response(_ request: URLRequest, partial: Partial?, onLine: LineUpdate?) async throws -> String {
         let (bytes, response) = try await Self.transport.bytes(for: request)
@@ -178,6 +235,11 @@ struct TranslationService: Sendable {
                     throw Unsupported.streaming
                 }
             }
+            if status == 408 || status == 504 {
+                if provider == .index { throw GatewayTimeout.noResponse }
+                throw URLError(.timedOut)
+            }
+            if status == 502 || status == 503 { throw Problem.serverBusy }
             throw Problem.message("请求失败，HTTP \(status)")
         }
         var result = TranslationStream()
@@ -238,12 +300,21 @@ struct TranslationService: Sendable {
                 ? "请翻译为\(target)，只返回译文。\n" + lines[0]
                 : "逐行翻译为\(target)，每行保留开头的 [编号]、正文中的数字（包括 0）和专有标识，不要合并行，只返回译文。\n" + text
         }
+        let key = provider == .index && image == nil && prompt.utf8.count <= 16_384
+            ? SHA256.hash(data: Data(prompt.utf8)) : nil
+        if let key, let cached = await RecentTranslations.shared.lookup(key), cached.count == lines.count {
+            try Task.checkCancellation()
+            return cached
+        }
         let reply: String
         do { reply = try await chat(prompt, image: image, partial: partial, onLine: onLine) } catch {
             guard image != nil, !Task.isCancelled else { throw error }
             reply = try await chat(prompt, image: nil, partial: partial, onLine: onLine)
         }
-        if lines.count == 1 { return [reply] }
+        if lines.count == 1 {
+            if let key { await RecentTranslations.shared.store([reply], for: key) }
+            return [reply]
+        }
         let pieces = TranslationPlan.numbered(reply, count: lines.count, base: base)
         var output = [String]()
         // Bound recovery work if the service returns an unnumbered paragraph.
@@ -261,6 +332,7 @@ struct TranslationService: Sendable {
                 throw Problem.message("译文分段不完整，请重试")
             }
         }
+        if let key { await RecentTranslations.shared.store(output, for: key) }
         return output
     }
 
@@ -298,6 +370,8 @@ struct TranslationSettings: View {
             } footer: {
                 Text(config.provider == .apple
                      ? "需 macOS 15 或更高版本。首次使用可能要下载语言包。"
+                     : config.provider == .index
+                     ? "仅将待译文字发送至哔哩哔哩。"
                      : config.sendsImage
                      ? "识别与翻译会发送图片。打码仅在本机完成。"
                      : "仅发送待译文字。")

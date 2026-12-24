@@ -53,27 +53,30 @@ public enum SensitiveDetector {
         }
     }
 
-    /// Each finding with a small margin, so the mask covers the letters completely. Where lines sit
-    /// close together, neighbouring boxes meet halfway between the lines instead of overlapping.
+    /// Glyph centers can miss the outer strokes, especially at the ends of a word.
+    /// Match quick capture on Windows and round outwards in source pixels.
     static func paddedBoxes(_ found: [SensitiveFinding], imageSize: CGSize) -> [CGRect] {
         let bounds = CGRect(origin: .zero, size: imageSize)
         var boxes = found.map { f -> CGRect in
-            let pad = f.kind == .code ? 2 : max(2, f.rect.height * 0.15)
-            return f.rect.insetBy(dx: -pad, dy: -pad).intersection(bounds)
+            let x = f.kind == .code ? 3 : max(4, f.rect.height * 0.38)
+            let y = f.kind == .code ? 3 : max(2, f.rect.height * 0.18)
+            return f.rect.insetBy(dx: -x, dy: -y).integral.intersection(bounds)
         }
-        for i in boxes.indices {
-            for j in boxes.indices where i != j {
-                let a = found[i].rect
-                let b = found[j].rect
-                // Only a box above another one (top-left origin: smaller y is higher up).
-                guard a.midY < b.midY,
-                      min(boxes[i].maxX, boxes[j].maxX) > max(boxes[i].minX, boxes[j].minX),
-                      boxes[i].maxY > boxes[j].minY,
-                      b.midY - a.midY > min(a.height, b.height) * 0.5 else { continue }
-                let cut = (a.maxY + b.minY) / 2
-                boxes[i].size.height = max(1, min(boxes[i].maxY, cut - 1) - boxes[i].minY)
-                let newMinY = max(boxes[j].minY, cut + 1)
-                boxes[j] = CGRect(x: boxes[j].minX, y: newMinY, width: boxes[j].width, height: max(1, boxes[j].maxY - newMinY))
+        // Compare only rows whose original margins can meet. Never take pixels
+        // out of either detected region to make room for a cosmetic gap.
+        let order = boxes.indices.map { (index: $0, top: boxes[$0].minY) }.sorted { $0.top < $1.top }
+        for (offset, entry) in order.enumerated() {
+            for other in order.dropFirst(offset + 1) {
+                if other.top >= boxes[entry.index].maxY { break }
+                let (i, j) = found[entry.index].rect.midY < found[other.index].rect.midY
+                    ? (entry.index, other.index) : (other.index, entry.index)
+                let bottom = ceil(found[i].rect.maxY), top = floor(found[j].rect.minY)
+                guard top >= bottom, boxes[i].intersects(boxes[j]) else { continue }
+                let cut = floor((bottom + top) / 2)
+                let gap: CGFloat = top - bottom >= 2 ? 1 : 0
+                boxes[i].size.height = min(boxes[i].maxY, cut - gap) - boxes[i].minY
+                let start = max(boxes[j].minY, cut + gap)
+                boxes[j] = CGRect(x: boxes[j].minX, y: start, width: boxes[j].width, height: boxes[j].maxY - start)
             }
         }
         return boxes

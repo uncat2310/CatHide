@@ -92,8 +92,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    static var reopenAfterQuit = false
+
     func applicationWillTerminate(_ notification: Notification) {
         ScreenshotOutput.removeTemporaryFiles()
+        if Self.reopenAfterQuit {
+            let open = Process()
+            open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            open.arguments = ["-n", Bundle.main.bundlePath]
+            try? open.run()
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -135,6 +143,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the main window's view (SwiftUI's openSettings); a fallback for the menu item.
     static var openSettingsAction: (() -> Void)?
     static var openWelcomeAction: (() -> Void)?
+
+    static func showGuide() {
+        showMainWindow()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .catHideShowGuide, object: nil)
+        }
+    }
 
     /// 欢迎与权限 window.
     static func showWelcome() {
@@ -260,7 +275,7 @@ struct CatHideApp: App {
                 Divider()
 
                 Button("使用指南…") {
-                    NotificationCenter.default.post(name: .catHideShowGuide, object: nil)
+                    AppDelegate.showGuide()
                 }
                 .keyboardShortcut("/", modifiers: .command)
 
@@ -275,7 +290,7 @@ struct CatHideApp: App {
 
             CommandGroup(replacing: .help) {
                 Button("猫猫藏藏 使用指南…") {
-                    NotificationCenter.default.post(name: .catHideShowGuide, object: nil)
+                    AppDelegate.showGuide()
                 }
             }
 

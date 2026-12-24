@@ -1,7 +1,7 @@
 import CoreGraphics
-import Foundation
-
+import CryptoKit
 import Darwin
+import Foundation
 
 /// All three local recognition modes share one disposable worker. Running
 /// them in order bounds memory and avoids loading the same models twice.
@@ -156,7 +156,7 @@ public enum OCRWire {
         return data
     }
 
-    public static func readRequest(from handle: FileHandle) -> (image: CGImage, job: OCRJob)? {
+    private static func readTile(from handle: FileHandle) -> (image: CGImage, job: OCRJob, pixels: Data)? {
         guard let data = readExactly(header, from: handle), value(data, 0) == magic,
               let job = OCRJob(rawValue: value(data, 4)) else { return nil }
         let w = Int(value(data, 8)), h = Int(value(data, 12))
@@ -168,7 +168,44 @@ public enum OCRWire {
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return nil }
-        return (image, job)
+        return (image, job, pixels)
+    }
+
+    public static func readRequest(from handle: FileHandle) -> (image: CGImage, job: OCRJob)? {
+        guard let tile = readTile(from: handle) else { return nil }
+        return (tile.image, tile.job)
+    }
+
+    /// Owned by the disposable helper. Only the last tile's text and small
+    /// replies survive a request. Never retain the pixels, even on a hit.
+    public struct Worker {
+        private struct Identity: Equatable {
+            let width, height: Int
+            let digest: SHA256.Digest
+        }
+        private var identity: Identity?
+        private var lines: [OCRRun]?
+        private var replies: [OCRJob: Data] = [:]
+
+        public init() {}
+
+        public mutating func readAnswer(from handle: FileHandle) throws -> Data? {
+            guard let (image, job, pixels) = readTile(from: handle) else { return nil }
+            // All wire images have the same RGBA8 format and color space.
+            let key = Identity(width: image.width, height: image.height, digest: SHA256.hash(data: pixels))
+            if key != identity {
+                lines = nil
+                replies.removeAll(keepingCapacity: true)
+                identity = key
+            } else if let answer = replies[job] {
+                return answer
+            }
+            let runs = try lines ?? RecognizedPage.recognize(image)
+            if runs.count <= 512, runs.reduce(0, { $0 + $1.glyphs.count }) <= 16_384 { lines = runs }
+            let answer = try response(RecognizedPage.assemble(image, job: job, runs: runs))
+            if answer.count <= 256 * 1024 { replies[job] = answer }
+            return answer
+        }
     }
 
     public static func answer(_ request: (image: CGImage, job: OCRJob)) throws -> Data {
