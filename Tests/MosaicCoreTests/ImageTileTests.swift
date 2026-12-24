@@ -36,6 +36,36 @@ final class ImageTileTests: XCTestCase {
         }
     }
 
+    func testMosaicGridStartsAtTopLeftEvenWhenLastBlockIsPartial() throws {
+        let image = try page(97, 83)
+        for size in [10, 11, 22] {
+            let result = try XCTUnwrap(MosaicRenderer.makeMosaicImage(from: image, blockSize: CGFloat(size)))
+            let context = try XCTUnwrap(MosaicRenderer.makeSurfaceContext(drawing: result))
+            let data = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt32.self))
+            func pixel(_ x: Int, _ y: Int) -> UInt32 { data[y * context.bytesPerRow / 4 + x] }
+            for y in 0..<83 {
+                for x in 0..<97 {
+                    XCTAssertEqual(pixel(x, y), pixel(x - x % size, y - y % size))
+                }
+            }
+            XCTAssertNotEqual(pixel(0, 0), pixel(0, size))
+            XCTAssertNotEqual(pixel(0, 0), pixel(size, 0))
+        }
+    }
+
+    func testMaskReferenceSideMatchesWindowsAtLongPageThreshold() {
+        let level = MosaicGranularity.medium
+        for (w, h) in [(1400, 648), (648, 1400)] {
+            XCTAssertEqual(level.blockSize(forPixelDimensions: w, height: h), 22)
+            XCTAssertEqual(level.blurRadius(forPixelDimensions: w, height: h), 18)
+        }
+        XCTAssertEqual(level.blockSize(forPixelDimensions: 800, height: 2000), 31)
+        for (w, h) in [(800, 2001), (2001, 800), (800, 22000)] {
+            XCTAssertEqual(level.blockSize(forPixelDimensions: w, height: h), 12)
+            XCTAssertEqual(level.blurRadius(forPixelDimensions: w, height: h), 10)
+        }
+    }
+
     func testTileSeamsWithMasksInkEraseAndCrop() throws {
         let image = try page()
         let crop = NormalizedCropRect(x: 0.12, y: 0.04, width: 0.81, height: 0.88)

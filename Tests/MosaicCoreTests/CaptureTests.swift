@@ -131,7 +131,7 @@ final class CaptureTests: XCTestCase {
         XCTAssertEqual(Workbook.column(26), "AA")
         XCTAssertEqual(Workbook.column(701), "ZZ")
         let data = Workbook.data([["001", "<&"], ["=1+2", "测试"]])
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).xlsx")
+        let file = TestFiles.directory.appendingPathComponent("\(UUID()).xlsx")
         defer { try? FileManager.default.removeItem(at: file) }
         try data.write(to: file)
         let unzip = Process()
@@ -145,7 +145,7 @@ final class CaptureTests: XCTestCase {
     }
     func testNativeMovie() async throws {
         for (hevc, height, rate) in [(true, 1080, 60), (false, 1080, 60), (true, 1440, 120)] {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp4")
+            let url = TestFiles.directory.appendingPathComponent("\(UUID()).mp4")
             defer { try? FileManager.default.removeItem(at: url) }
             let profile = VideoProfile(
                 width: height * 16 / 9, height: height, resolution: height, rate: rate, refresh: rate, hevc: hevc)

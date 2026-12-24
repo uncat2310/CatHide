@@ -9,7 +9,7 @@ public final class ImageTiles {
     private let style: MosaicEffectStyle
     private let strength: MosaicGranularity
     private let strokes: [(bounds: CGRect, stroke: MosaicStroke)]
-    private let ink: [(bounds: CGRect, stroke: MosaicStroke)]
+    private let ink: [(bounds: CGRect, stroke: MosaicStroke, visible: CGPath?)]
     private var caching = true
     private let cache = NSCache<NSString, CGImage>()
     private var extent: CGRect { CGRect(x: 0, y: 0, width: image.width, height: image.height) }
@@ -18,8 +18,12 @@ public final class ImageTiles {
         self.image = original
         self.style = style
         self.strength = granularity
-        self.strokes = strokes.filter { !$0.isAnnotation }.map { (Self.bounds($0), $0) }
-        self.ink = strokes.filter(\.isAnnotation).map { (Self.bounds($0), $0) }
+        let firstMask = strokes.firstIndex { !$0.isAnnotation && $0.tool != .eraser } ?? strokes.endIndex
+        self.strokes = strokes[firstMask...].filter { !$0.isAnnotation }.map { (Self.bounds($0), $0) }
+        let erased = StrokeErasures(strokes)
+        self.ink = strokes.enumerated().compactMap { i, stroke in
+            stroke.isAnnotation ? (Self.bounds(stroke), stroke, erased[i]) : nil
+        }
         cache.totalCostLimit = 32 << 20
         cache.countLimit = 48
     }
@@ -57,7 +61,7 @@ public final class ImageTiles {
             guard let patch = Self.crop(source, rect: area) else { return nil }
             let filtered = spec.style == .blur
                 ? MosaicRenderer.makeBlurImage(from: patch, radius: size)
-                : MosaicRenderer.makeMosaicImage(from: patch, blockSize: size, origin: area.origin)
+                : MosaicRenderer.makeMosaicImage(from: patch, blockSize: size, origin: area.origin, sourceHeight: source.height)
             guard let filtered else { return nil }
             retainedBytes = filtered.bytesPerRow * filtered.height
             image = Self.crop(filtered, rect: rect.offsetBy(dx: -area.minX, dy: -area.minY))
@@ -102,15 +106,20 @@ public final class ImageTiles {
         // including arrowheads that straddle the boundaries between tiles.
         defer {
             if !original {
+                if !ink.isEmpty, let active, active.tool == .eraser {
+                    let visible = CGPath(rect: source.insetBy(dx: -1, dy: -1), transform: nil)
+                    ctx.addPath(visible.subtracting(StrokeErasures.outline(active)))
+                    ctx.clip()
+                }
                 for mark in ink where mark.bounds.intersects(source) {
-                    MosaicRenderer.drawAnnotation(mark.stroke, into: ctx, scale: 1)
+                    MosaicRenderer.drawAnnotation(mark.stroke, into: ctx, scale: 1, visible: mark.visible)
                 }
                 if let active, active.isAnnotation {
                     MosaicRenderer.drawAnnotation(active, into: ctx, scale: 1)
                 }
             }
         }
-        if original || (active?.isAnnotation != false && strokes.isEmpty) {
+        if original || (strokes.isEmpty && (active?.isAnnotation != false || active?.tool == .eraser)) {
             let area = source.insetBy(dx: -2, dy: -2).intersection(extent)
             guard let part = Self.crop(image, rect: area) else { return false }
             ctx.draw(part, in: area)

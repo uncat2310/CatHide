@@ -157,7 +157,7 @@ final class PDFSupportTests: XCTestCase {
     private var dir: URL!
 
     override func setUpWithError() throws {
-        dir = FileManager.default.temporaryDirectory.appendingPathComponent("cathide-pdf-\(UUID().uuidString)")
+        dir = TestFiles.directory.appendingPathComponent("cathide-pdf-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 

@@ -342,7 +342,7 @@ final class MosaicCoreTests: XCTestCase {
     }
 
     func testCollectImageURLsFindsAndSortsDirectoryImages() throws {
-        let tempDir = FileManager.default.temporaryDirectory
+        let tempDir = TestFiles.directory
             .appendingPathComponent("CatHideQueueTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -361,7 +361,7 @@ final class MosaicCoreTests: XCTestCase {
 
     @MainActor
     func testMultiImageQueuePreservesEditsAndAutoAdvancesOnExport() throws {
-        let tempDir = FileManager.default.temporaryDirectory
+        let tempDir = TestFiles.directory
             .appendingPathComponent("CatHideExportTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -393,7 +393,7 @@ final class MosaicCoreTests: XCTestCase {
 
     @MainActor
     func testBatchExportWritesOnlyModifiedImages() throws {
-        let tempDir = FileManager.default.temporaryDirectory
+        let tempDir = TestFiles.directory
             .appendingPathComponent("CatHideBatchTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -452,7 +452,7 @@ final class MosaicCoreTests: XCTestCase {
 
     @MainActor
     func testRenameCurrentImageUpdatesQueueAndExportNames() throws {
-        let tempDir = FileManager.default.temporaryDirectory
+        let tempDir = TestFiles.directory
             .appendingPathComponent("CatHideRenameTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -538,6 +538,31 @@ final class MosaicCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testContinuousSliderUsesWholePixelsAndIndependentBrushDiameters() {
+        let state = MosaicDocumentState()
+        let mask = state.ink.pixels(for: .mosaic)
+        let eraser = state.ink.pixels(for: .eraser)
+        defer {
+            state.ink.setPixels(mask, for: .mosaic)
+            state.ink.setPixels(eraser, for: .eraser)
+        }
+        state.tool = .mosaic
+        state.brushSize = 29.51
+        XCTAssertEqual(state.brushSize, 30)
+        state.tool = .eraser
+        state.brushSize = 16.49
+        XCTAssertEqual(state.brushSize, 16)
+        state.adjustBrushSize(by: -1)
+        XCTAssertEqual(state.brushSize, 15)
+        state.tool = .mosaic
+        XCTAssertEqual(state.brushSize, 30)
+        state.adjustBrushSize(by: 1)
+        XCTAssertEqual(state.brushSize, 31)
+        state.tool = .eraser
+        XCTAssertEqual(state.brushSize, 15)
+    }
+
+    @MainActor
     func testSetBrushSizeFromInputClampsAndRejectsInvalidText() {
         XCTAssertEqual(MosaicGranularity.allCases.map(\.title), ["小", "中", "大"])
 
@@ -559,6 +584,8 @@ final class MosaicCoreTests: XCTestCase {
         XCTAssertEqual(state.brushSize, 50)
 
         XCTAssertTrue(state.setBrushSize(fromInput: "2"))
+        XCTAssertEqual(state.brushSize, 2)
+        XCTAssertTrue(state.setBrushSize(fromInput: "0"))
         XCTAssertEqual(state.brushSize, MosaicDocumentState.minBrushSize)
 
         XCTAssertTrue(state.setBrushSize(fromInput: "999"))
@@ -573,7 +600,7 @@ final class MosaicCoreTests: XCTestCase {
 
     @MainActor
     func testPreparedImageCacheReusesAndUpdatesOnGranularityChange() throws {
-        let tempDir = FileManager.default.temporaryDirectory
+        let tempDir = TestFiles.directory
             .appendingPathComponent("CatHideCacheTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -800,7 +827,7 @@ final class MosaicCoreTests: XCTestCase {
     }
 
     func testEncodeImageStripsEXIFByDefaultAndCanPreserve() throws {
-        let tempDir = FileManager.default.temporaryDirectory
+        let tempDir = TestFiles.directory
             .appendingPathComponent("CatHideEXIFTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }

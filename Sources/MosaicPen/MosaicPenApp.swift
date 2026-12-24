@@ -435,17 +435,17 @@ struct CatHideApp: App {
                 .disabled(!state.canShareCurrentPage || NSApp.keyWindow is ToolWindow || NSApp.keyWindow is ResultPanel)
 
                 Divider()
-                Button("增大笔刷") {
-                    state.adjustBrushSize(by: 8)
+                Button(state.tool.isAnnotation ? "加粗线条" : "增大笔刷") {
+                    state.adjustBrushSize(by: 1)
                 }
                 .applyShortcut(shortcutStore.combo(for: .brushLarger))
-                .disabled(isActionDisabled(.brushLarger, baseDisabled: state.isCropping || state.tool == .rectangle || state.tool.isAnnotation))
+                .disabled(isActionDisabled(.brushLarger, baseDisabled: state.isCropping || state.tool == .rectangle))
 
-                Button("减小笔刷") {
-                    state.adjustBrushSize(by: -8)
+                Button(state.tool.isAnnotation ? "减细线条" : "减小笔刷") {
+                    state.adjustBrushSize(by: -1)
                 }
                 .applyShortcut(shortcutStore.combo(for: .brushSmaller))
-                .disabled(isActionDisabled(.brushSmaller, baseDisabled: state.isCropping || state.tool == .rectangle || state.tool.isAnnotation))
+                .disabled(isActionDisabled(.brushSmaller, baseDisabled: state.isCropping || state.tool == .rectangle))
             }
 
             CommandMenu("视图") {

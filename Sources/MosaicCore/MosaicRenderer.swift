@@ -142,7 +142,8 @@ public enum MosaicRenderer {
         return (scaled, CGFloat(targetWidth) / CGFloat(image.width))
     }
 
-    public static func makeMosaicImage(from image: CGImage, blockSize: CGFloat, origin: CGPoint = .zero) -> CGImage? {
+    public static func makeMosaicImage(from image: CGImage, blockSize: CGFloat,
+                                       origin: CGPoint = .zero, sourceHeight: Int? = nil) -> CGImage? {
         let ciImage = CIImage(cgImage: image)
         let extent = ciImage.extent
         guard !extent.isEmpty else { return nil }
@@ -151,8 +152,15 @@ public enum MosaicRenderer {
             return nil
         }
         filter.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
-        filter.setValue(max(2.0, blockSize), forKey: kCIInputScaleKey)
-        filter.setValue(CIVector(x: -origin.x, y: -origin.y), forKey: kCIInputCenterKey)
+        // Align to the top-left of the original page on both platforms.
+        // Core Image uses a bottom-left origin. Reduce the phase to one block
+        // so a tile near the bottom of a long page keeps pixel precision.
+        let side = max(2.0, blockSize)
+        let top = CGFloat(sourceHeight ?? image.height) - origin.y
+        let anchor = CIVector(x: (-origin.x).truncatingRemainder(dividingBy: side),
+                              y: top.truncatingRemainder(dividingBy: side))
+        filter.setValue(side, forKey: kCIInputScaleKey)
+        filter.setValue(anchor, forKey: kCIInputCenterKey)
 
         guard let output = filter.outputImage?.cropped(to: extent) else {
             return nil
@@ -424,16 +432,19 @@ public enum MosaicRenderer {
         origin: CGPoint = .zero,
         effectImageProvider: (MosaicEffectSpec) -> CGImage?
     ) -> Bool {
-        let annotations = strokes.filter(\.isAnnotation)
+        let all = strokes
         let strokes = strokes.filter { !$0.isAnnotation }
-        // Ink always sits on top of the masking, in the order it was drawn.
+        // Ink stays above masking. Erasers touch only earlier strokes.
         defer {
-            context.saveGState()
-            context.translateBy(x: -origin.x, y: -origin.y)
-            for stroke in annotations {
-                drawAnnotation(stroke, into: context, scale: scale)
+            if all.count != strokes.count {
+                let erased = StrokeErasures(all)
+                context.saveGState()
+                context.translateBy(x: -origin.x, y: -origin.y)
+                for i in all.indices where all[i].isAnnotation {
+                    drawAnnotation(all[i], into: context, scale: scale, visible: erased[i])
+                }
+                context.restoreGState()
             }
-            context.restoreGState()
         }
         guard !strokes.isEmpty else { return true }
         guard let runMaskContext = makeMaskContext(width: width, height: height) else { return false }
@@ -483,30 +494,36 @@ public enum MosaicRenderer {
 
     // MARK: - Ink (pen and arrow)
 
-    /// Shaft (to stroke) and head (to fill) of an arrow from `a` to `b`, `width` thick.
-    public static func arrowPaths(from a: CGPoint, to b: CGPoint, width: CGFloat) -> (shaft: CGPath, head: CGPath) {
-        let dx = b.x - a.x, dy = b.y - a.y
-        let length = max(0.001, hypot(dx, dy))
-        let ux = dx / length, uy = dy / length
-        let headLength = min(length, max(width * 4.5, 10))
-        let headHalf = headLength * 0.5
+    /// The head follows the tangent at the end of the curve. No fixed minimum:
+    /// a fine arrow keeps its proportions at every export and display scale.
+    public static func arrowPaths(from a: CGPoint, to b: CGPoint, width: CGFloat, control: CGPoint? = nil)
+        -> (shaft: CGPath, head: CGPath, width: CGFloat) {
+        let tail = control ?? a
+        let dx = b.x - tail.x, dy = b.y - tail.y
+        let tangent = max(0.0001, hypot(dx, dy))
+        let ux = dx / tangent, uy = dy / tangent
+        let headLength = min(hypot(b.x - a.x, b.y - a.y) * 0.68, tangent, width * 5)
+        let half = headLength * 0.5
         let base = CGPoint(x: b.x - ux * headLength * 0.85, y: b.y - uy * headLength * 0.85)
         let back = CGPoint(x: b.x - ux * headLength, y: b.y - uy * headLength)
         let shaft = CGMutablePath()
         shaft.move(to: a)
-        shaft.addLine(to: base)
+        if let control { shaft.addQuadCurve(to: base, control: control) }
+        else { shaft.addLine(to: base) }
         let head = CGMutablePath()
         head.move(to: b)
-        head.addLine(to: CGPoint(x: back.x - uy * headHalf, y: back.y + ux * headHalf))
+        head.addLine(to: CGPoint(x: back.x - uy * half, y: back.y + ux * half))
         head.addLine(to: base)
-        head.addLine(to: CGPoint(x: back.x + uy * headHalf, y: back.y - ux * headHalf))
+        head.addLine(to: CGPoint(x: back.x + uy * half, y: back.y - ux * half))
         head.closeSubpath()
-        return (shaft, head)
+        // A short arrow still needs a visible point, even with a large preset.
+        return (shaft, head, min(width, headLength * 0.4))
     }
 
     /// Draws a pen or arrow stroke. Points are in original pixels; `scale` maps them into
     /// the context (the preview is smaller than the original).
-    public static func drawAnnotation(_ stroke: MosaicStroke, into context: CGContext, scale: CGFloat) {
+    public static func drawAnnotation(_ stroke: MosaicStroke, into context: CGContext, scale: CGFloat,
+                                      visible: CGPath? = nil) {
         guard stroke.isAnnotation, let first = stroke.points.first else { return }
         let color = (stroke.color ?? .red).cgColor
         let width = max(1, stroke.diameter * scale)
@@ -516,13 +533,22 @@ public enum MosaicRenderer {
         context.setBlendMode(.normal)
         context.setStrokeColor(color)
         context.setFillColor(color)
+        if let visible {
+            context.scaleBy(x: scale, y: scale)
+            context.addPath(visible)
+            context.fillPath()
+            context.restoreGState()
+            return
+        }
         context.setLineWidth(width)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         switch stroke.tool {
         case .arrow:
             if let last = stroke.points.last, stroke.points.count >= 2, hypot(last.x - first.x, last.y - first.y) > 0.5 {
-                let parts = arrowPaths(from: p(first), to: p(last), width: width)
+                let parts = arrowPaths(from: p(first), to: p(last), width: width,
+                                       control: stroke.points.count == 3 ? p(stroke.points[1]) : nil)
+                context.setLineWidth(parts.width)
                 context.addPath(parts.shaft)
                 context.strokePath()
                 context.addPath(parts.head)

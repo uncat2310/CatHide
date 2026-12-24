@@ -63,7 +63,7 @@ final class UpdateTests: XCTestCase {
 
     func testHashAfterPartialFileChanges() throws {
         let fm = FileManager.default
-        let path = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let path = TestFiles.directory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: path) }
         let entry = ReleaseInfo.Package(url: path, bytes: 3,
             digest: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
@@ -80,7 +80,7 @@ final class UpdateTests: XCTestCase {
     func testArchiveRejectsTruncation() {
         for count in [0, 1, 21, 22, 30, 256] {
             XCTAssertThrowsError(try UpdateArchive.extract(Data(repeating: 0, count: count),
-                into: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+                into: TestFiles.directory.appendingPathComponent(UUID().uuidString)))
         }
     }
 }

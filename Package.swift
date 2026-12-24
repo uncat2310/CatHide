@@ -42,6 +42,10 @@ let package = Package(
             dependencies: ["MosaicCore"]
         ),
         .testTarget(
+            name: "CaptureOverlayTests",
+            dependencies: ["CatHide", "MosaicCore"]
+        ),
+        .testTarget(
             name: "MosaicCoreTests",
             dependencies: ["MosaicCore"]
         )

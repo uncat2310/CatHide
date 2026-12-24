@@ -33,16 +33,79 @@ final class AnnotationTests: XCTestCase {
         XCTAssertEqual(untouched.0, untouched.2)
     }
 
-    func testInkStaysOnTopOfMaskingAndEraser() throws {
+    func testInkStaysAboveMaskButBothRespectALaterEraser() throws {
         let pen = MosaicStroke(tool: .pen, diameter: 8, points: [CGPoint(x: 50, y: 100), CGPoint(x: 350, y: 100)], color: .green)
         let mask = MosaicStroke(tool: .rectangle, rect: CGRect(x: 0, y: 0, width: 400, height: 300), effectStyle: .solid, granularity: .fine)
         let eraser = MosaicStroke(tool: .eraser, diameter: 60, points: [CGPoint(x: 200, y: 100)])
-        let out = try XCTUnwrap(MosaicRenderer.renderFinalImage(original: grayImage(), strokes: [pen, mask, eraser], granularity: .medium))
-        let g = pixel(out, 200, 100)
+        let source = grayImage()
+        let out = try XCTUnwrap(MosaicRenderer.renderFinalImage(original: source, strokes: [pen, mask, eraser], granularity: .medium))
+        let hole = pixel(out, 200, 100)
+        XCTAssertEqual(hole.0, hole.1)
+        XCTAssertEqual(hole.1, hole.2)
+        XCTAssertEqual(hole.0, pixel(source, 200, 100).0)
+        let g = pixel(out, 120, 100)
         XCTAssertGreaterThan(g.1, 150, "ink drawn before the mask still shows on top: \(g)")
         XCTAssertLessThan(g.0, 120)
         let masked = pixel(out, 100, 250)
         XCTAssertLessThan(masked.0, 40, "solid black mask elsewhere: \(masked)")
+    }
+
+    func testFastEraserSwipePreservesBothEndsAndLaterInkAcrossTileBoundary() throws {
+        let source = grayImage(1024, 144)
+        let pen = MosaicStroke(tool: .pen, diameter: 7, points: [.init(x: 70, y: 72), .init(x: 980, y: 72)], color: .red)
+        let eraser = MosaicStroke(tool: .eraser, diameter: 28, points: [.init(x: 512, y: 10), .init(x: 512, y: 120)])
+        let after = MosaicStroke(tool: .pen, diameter: 5, points: [.init(x: 512, y: 72)], color: .blue)
+        let out = try XCTUnwrap(MosaicRenderer.renderFinalImage(
+            original: source, strokes: [pen, eraser, after], granularity: .fine))
+        for x in [480, 540] { XCTAssertGreaterThan(pixel(out, x, 72).0, 200) }
+        for x in [505, 519] { XCTAssertEqual(pixel(out, x, 72).0, pixel(source, x, 72).0) }
+        XCTAssertGreaterThan(pixel(out, 512, 72).2, 200)
+
+        let ctx = try XCTUnwrap(MosaicRenderer.makeSurfaceContext(drawing: source))
+        let tiles = ImageTiles(original: source, strokes: [pen], style: .mosaic, granularity: .fine)
+        let rect = CGRect(x: 0, y: 0, width: 1024, height: 144)
+        XCTAssertTrue(tiles.draw(in: ctx, imageRect: rect, clip: rect, active: eraser))
+        let preview = try XCTUnwrap(ctx.makeImage())
+        XCTAssertEqual(pixel(preview, 512, 72).0, pixel(source, 512, 72).0)
+        XCTAssertGreaterThan(pixel(preview, 538, 72).0, 200)
+    }
+
+    func testCurvedHeadAndMosaicCanBePartiallyWipedWithoutTouchingLaterStrokes() throws {
+        let arrow = MosaicStroke(tool: .arrow, diameter: 8,
+            points: [.init(x: 20, y: 50), .init(x: 130, y: 200), .init(x: 370, y: 200)])
+        let mosaic = MosaicStroke(tool: .mosaic, diameter: 30,
+            points: [.init(x: 20, y: 200), .init(x: 385, y: 200)])
+        let wipe = MosaicStroke(tool: .eraser, diameter: 7, points: [.init(x: 357, y: 200)])
+        let strokes = [arrow, mosaic, wipe, arrow]
+        let cuts = StrokeErasures(strokes, includeMosaic: true)
+        for i in [0, 1] {
+            let outline = try XCTUnwrap(cuts[i])
+            XCTAssertTrue(outline.contains(CGPoint(x: 344, y: 200)))
+            XCTAssertFalse(outline.contains(CGPoint(x: 357, y: 200)))
+        }
+        XCTAssertNil(cuts[3])
+        XCTAssertNil(StrokeErasures(strokes)[1], "Mask blending in the editor already accounts for erasers")
+        var applied = cuts
+        XCTAssertFalse(applied.apply(wipe, to: strokes[..<2], includeMosaic: true))
+    }
+
+    func testErasingInsideOrAcrossADotAndRetracingTheSamePath() throws {
+        let center = CGPoint(x: 124, y: 156)
+        let dot = MosaicStroke(tool: .pen, diameter: 24, points: [center])
+        let inside = MosaicStroke(tool: .eraser, diameter: 6, points: [center])
+        let back = MosaicStroke(tool: .eraser, diameter: 6,
+                                points: [.init(x: 80, y: 156), .init(x: 163, y: 156), .init(x: 80, y: 156)])
+        let outside = MosaicStroke(tool: .eraser, diameter: 60, points: [center])
+        for wipe in [inside, back, outside] {
+            let result = StrokeErasures([dot, wipe])
+            let shape = try XCTUnwrap(result[0])
+            XCTAssertFalse(shape.contains(center))
+            XCTAssertEqual(shape.contains(CGPoint(x: 124, y: 163)), wipe != outside)
+        }
+        let original = grayImage()
+        let out = try XCTUnwrap(MosaicRenderer.renderFinalImage(
+            original: original, strokes: [outside, dot], granularity: .fine))
+        XCTAssertGreaterThan(pixel(out, 124, 156).0, 200)
     }
 
     func testInkWidthsScaleWithImage() {

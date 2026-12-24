@@ -6,6 +6,7 @@ struct BrushSizeInputView: View {
     @Bindable var state: MosaicDocumentState
 
     @State private var draftText = ""
+    @State private var editingTool: MosaicTool?
     @State private var isHovering = false
     @FocusState private var isFocused: Bool
 
@@ -63,12 +64,13 @@ struct BrushSizeInputView: View {
                 .onHover { hovering in
                     isHovering = hovering
                 }
-                .help("笔刷大小（8–120）")
+                .help("点击输入大小 · 1–120")
             }
         }
     }
 
     private func startEditing() {
+        editingTool = state.tool
         draftText = "\(Int(state.brushSize.rounded()))"
         state.isEditingBrushSize = true
         DispatchQueue.main.async {
@@ -82,7 +84,7 @@ struct BrushSizeInputView: View {
     }
 
     private func commitEdit() {
-        state.setBrushSize(fromInput: draftText)
+        if state.tool == editingTool { state.setBrushSize(fromInput: draftText) }
         state.isEditingBrushSize = false
         isFocused = false
     }

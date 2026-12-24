@@ -7,7 +7,7 @@ public enum MosaicTool: String, CaseIterable, Identifiable, Sendable {
     case eraser
     /// Freehand ink line drawn on top of the picture.
     case pen
-    /// Straight arrow drawn on top of the picture.
+    /// An arrow with an optional quadratic control point.
     case arrow
 
     public var id: String { rawValue }
@@ -97,8 +97,15 @@ public enum InkColor: RawRepresentable, CaseIterable, Identifiable, Hashable, Se
     }
 }
 
-/// Three line widths for the pen and arrow, scaled to the picture so they look the same on a
-/// small screenshot and a large photo.
+/// Same reference edge as the Windows overlay and editor. Tall captures
+/// should keep the same mask strength as a single page of the same width.
+private func referenceSide(width: Int, height: Int) -> CGFloat {
+    let short = CGFloat(min(width, height))
+    let long = CGFloat(max(width, height))
+    return long > 2.5 * short ? short : long
+}
+
+/// Legacy relative sizes. New explicit widths are kept in InkSettings as output pixels.
 public enum InkWidth: String, CaseIterable, Identifiable, Sendable {
     case thin
     case medium
@@ -115,7 +122,7 @@ public enum InkWidth: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func pixels(forImageWidth width: Int, height: Int) -> CGFloat {
-        let maxDim = CGFloat(min(max(width, height), max(1_024, 2 * min(width, height))))
+        let maxDim = referenceSide(width: width, height: height)
         switch self {
         case .thin: return max(3, (maxDim / 400).rounded())
         case .medium: return max(4, (maxDim / 220).rounded())
@@ -185,7 +192,7 @@ public enum MosaicGranularity: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func blockSize(forPixelDimensions width: Int, height: Int) -> CGFloat {
-        let maxDim = CGFloat(min(max(width, height), max(1_024, 2 * min(width, height))))
+        let maxDim = referenceSide(width: width, height: height)
         switch self {
         case .fine:
             return max(6, (maxDim / 110).rounded())
@@ -197,7 +204,7 @@ public enum MosaicGranularity: String, CaseIterable, Identifiable, Sendable {
     }
 
     public func blurRadius(forPixelDimensions width: Int, height: Int) -> CGFloat {
-        let maxDim = CGFloat(min(max(width, height), max(1_024, 2 * min(width, height))))
+        let maxDim = referenceSide(width: width, height: height)
         switch self {
         case .fine:
             return max(4, (maxDim / 150).rounded())

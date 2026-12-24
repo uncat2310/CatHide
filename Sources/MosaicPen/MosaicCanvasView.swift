@@ -80,6 +80,7 @@ final class CanvasInteractiveView: NSView {
     private var lastIsComparingOriginal: Bool = false
 
     private var activeStroke: MosaicStroke?
+    private var arrowGesture: ArrowGesture?
     private var activeSelectionStartPixel: CGPoint?
     private var activeSelectionRectPixel: CGRect?
     private var activeCropHandle: CropDragHandle?
@@ -93,6 +94,7 @@ final class CanvasInteractiveView: NSView {
     private var panOffset: CGSize = .zero
     private var trackingAreaRef: NSTrackingArea?
     private var currentCursorKind: CursorKind = .arrow
+    private var wasOverControls = false
     private var hoveredSuggestionID: Int?
 
     private static let checkerboardColor: NSColor = {
@@ -140,12 +142,17 @@ final class CanvasInteractiveView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let existing = trackingAreaRef {
-            removeTrackingArea(existing)
-        }
+        // The image extends under a transparent title bar. Only track the part
+        // AppKit leaves available for editing, including after a toolbar resize.
+        let editable = window.map { convert($0.contentLayoutRect, from: nil).intersection(visibleRect) } ?? visibleRect
+        if let existing = trackingAreaRef, existing.rect == editable { return }
+        if let existing = trackingAreaRef { removeTrackingArea(existing) }
+        trackingAreaRef = nil
+        if let hoverPoint, !editable.contains(hoverPoint) { clearHoverCursor() }
+        guard !editable.isEmpty else { return }
         let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            rect: editable,
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow],
             owner: self,
             userInfo: nil
         )
@@ -237,9 +244,15 @@ final class CanvasInteractiveView: NSView {
         lastDraftCropRect = state.draftCropRect
         lastIsComparingOriginal = state.isComparingOriginal
 
-        if state.isPointerOverFloatingControls {
+        let overControls = state.isPointerOverFloatingControls
+        if overControls {
             clearHoverCursor()
+        } else if wasOverControls, let window, window.isKeyWindow {
+            // AppKit can deliver the last mouse move before SwiftUI ends the
+            // toolbar hover. Restore the brush even if the pointer stops there.
+            handlePointerMove(atWindowPoint: window.mouseLocationOutsideOfEventStream)
         }
+        wasOverControls = overControls
 
         reportFitScale()
 
@@ -252,7 +265,8 @@ final class CanvasInteractiveView: NSView {
 
     private func isPointerOnCanvas(atWindowPoint windowPoint: CGPoint) -> Bool {
         guard !state.isPointerOverFloatingControls,
-              let contentView = window?.contentView else {
+              let window, window.contentLayoutRect.contains(windowPoint),
+              let contentView = window.contentView else {
             return false
         }
         let hit = contentView.hitTest(windowPoint)
@@ -316,7 +330,8 @@ final class CanvasInteractiveView: NSView {
     }
 
     private func brushDiameter(at scale: CGFloat) -> CGFloat {
-        readingScale == nil ? state.brushDiameterInOriginalPixels : state.brushSize / max(scale, 0.001)
+        if state.tool == .eraser { return state.brushSize }
+        return readingScale == nil ? state.brushDiameterInOriginalPixels : state.brushSize / max(scale, 0.001)
     }
 
     private func currentFitDisplayScale() -> CGFloat {
@@ -519,6 +534,7 @@ final class CanvasInteractiveView: NSView {
     }
 
     private func desiredCursorKind(at location: CGPoint?) -> CursorKind {
+        guard let location else { return .arrow }
         if isPanning || activeCropHandle == .move {
             return .closedHand
         }
@@ -527,10 +543,10 @@ final class CanvasInteractiveView: NSView {
         }
         if sampler != nil { return .crosshair }
         if state.suggestions != nil {
-            if let location, suggestion(at: location) != nil { return .pointingHand }
+            if suggestion(at: location) != nil { return .pointingHand }
             return .arrow
         }
-        if state.isCropping, let location {
+        if state.isCropping {
             let imageRect = currentImageRect()
             let cropRect = cropViewRect(from: state.draftCropRect, imageRect: imageRect)
             if let handle = cropHandle(at: location, in: cropRect) {
@@ -538,7 +554,7 @@ final class CanvasInteractiveView: NSView {
             }
             return .arrow
         }
-        if let location, bounds.contains(location), currentImageRect().contains(location) {
+        if bounds.contains(location), currentImageRect().contains(location) {
             return state.translationID == nil ? .crosshair : .openHand
         }
         return .arrow
@@ -874,6 +890,10 @@ final class CanvasInteractiveView: NSView {
     // MARK: - Pointer & Gesture Events
 
     override func cursorUpdate(with event: NSEvent) {
+        guard isPointerOnCanvas(atWindowPoint: event.locationInWindow) else {
+            clearHoverCursor()
+            return
+        }
         let location = convert(event.locationInWindow, from: nil)
         let next = desiredCursorKind(at: location)
         currentCursorKind = next
@@ -918,6 +938,10 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard isPointerOnCanvas(atWindowPoint: event.locationInWindow) else {
+            clearHoverCursor()
+            return
+        }
         window?.makeFirstResponder(self)
         if state.isFilmstripExpandedWhileZoomed {
             state.isFilmstripExpandedWhileZoomed = false
@@ -984,10 +1008,11 @@ final class CanvasInteractiveView: NSView {
         if state.tool.isAnnotation {
             guard rect.insetBy(dx: -4, dy: -4).contains(location) else { return }
             let pixel = clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
+            arrowGesture = state.tool == .arrow
+                ? ArrowGesture(start: pixel, curved: state.ink.curved != event.modifierFlags.contains(.shift)) : nil
             activeStroke = MosaicStroke(
                 tool: state.tool,
-                diameter: readingScale == nil ? state.inkWidthInOriginalPixels
-                    : state.inkWidth.pixels(forImageWidth: 1000, height: 1000) / displayScale,
+                diameter: state.inkWidthInOriginalPixels,
                 points: [pixel],
                 color: state.inkColor
             )
@@ -1080,13 +1105,14 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
-        if var stroke = activeStroke, stroke.isAnnotation, let first = stroke.points.first,
+        if var stroke = activeStroke, stroke.isAnnotation,
            let original = state.originalImage {
             let rect = currentImageRect()
             let displayScale = effectiveDisplayScale()
             let pixel = clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
             if stroke.tool == .arrow {
-                stroke.points = [first, pixel]
+                guard let points = arrowGesture?.points(to: pixel, inside: activeVisiblePixelRect(for: original)) else { return }
+                stroke.points = points
             } else if let last = stroke.points.last,
                       hypot(pixel.x - last.x, pixel.y - last.y) >= 0.75 / max(0.1, displayScale) {
                 stroke.points.append(pixel)
@@ -1129,6 +1155,9 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        defer {
+            if !isPointerOnCanvas(atWindowPoint: event.locationInWindow) { clearHoverCursor() }
+        }
         if isPanning {
             endPan(at: convert(event.locationInWindow, from: nil))
             return
@@ -1158,12 +1187,26 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
-        guard let stroke = activeStroke else { return }
+        guard var stroke = activeStroke else { return }
+        if stroke.isAnnotation, let original = state.originalImage {
+            let tip = clampedPixel(at: convert(event.locationInWindow, from: nil), imageRect: currentImageRect(),
+                                   displayScale: effectiveDisplayScale(), original: original)
+            if stroke.tool == .arrow, var gesture = arrowGesture {
+                stroke.points = gesture.points(to: tip, inside: activeVisiblePixelRect(for: original))
+            } else if stroke.tool == .pen, stroke.points.last != tip {
+                stroke.points.append(tip)
+            }
+        } else if stroke.tool == .eraser || stroke.tool == .mosaic {
+            let end = viewPointToOriginalPixel(convert(event.locationInWindow, from: nil),
+                imageRect: currentImageRect(), displayScale: effectiveDisplayScale())
+            if stroke.points.last != end { stroke.points.append(end) }
+        }
+        arrowGesture = nil
         activeStroke = nil
         needsDisplay = true
         // A click with the pen is a dot. The arrow needs a direction.
         if stroke.tool == .arrow, let a = stroke.points.first, let b = stroke.points.last,
-           hypot(b.x - a.x, b.y - a.y) < stroke.diameter * 1.5 { return }
+           hypot(b.x - a.x, b.y - a.y) <= 4 { return }
         state.commitStroke(stroke)
         syncStateIfNeeded()
     }
@@ -1241,20 +1284,13 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard state.hasImage else {
-            super.scrollWheel(with: event)
-            return
-        }
-
-        if state.isPointerOverFloatingControls {
+        guard state.hasImage, isPointerOnCanvas(atWindowPoint: event.locationInWindow) else {
             super.scrollWheel(with: event)
             return
         }
 
         let anchor = convert(event.locationInWindow, from: nil)
-        if isPointerOnCanvas(atWindowPoint: event.locationInWindow) {
-            hoverPoint = anchor
-        }
+        hoverPoint = anchor
 
         let isTrackpadGesture = !event.phase.isEmpty || !event.momentumPhase.isEmpty
         let action = CanvasNavigationMath.classifyScrollWheel(
