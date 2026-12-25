@@ -559,7 +559,7 @@ struct PaletteView: View {
             }
         }
         .padding(12)
-        .floatingGlassRoundedRect(cornerRadius: 20)
+        .floatingGlassRoundedRect(cornerRadius: 20, textPanel: true)
         .focusable().onMoveCommand { model.move($0) }
         .onKeyPress(.return) { model.copy(); return .handled }
         .task(id: model.copied) {
@@ -586,7 +586,7 @@ struct PaletteView: View {
                         Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityLabel("已复制")
                     } else {
                         Text(color.share)
-                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            .font(.callout.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.82))
                     }
                 }
                 .frame(height: Self.rowHeight).contentShape(Rectangle())

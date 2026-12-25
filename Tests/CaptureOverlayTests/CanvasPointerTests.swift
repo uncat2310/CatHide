@@ -8,10 +8,51 @@ import XCTest
 private final class PointerWindow: NSWindow {
     var testPointer = CGPoint.zero
     override var mouseLocationOutsideOfEventStream: NSPoint { testPointer }
-    override var isKeyWindow: Bool { true }
+    var key = true
+    override var isKeyWindow: Bool { key }
 }
 
 final class CanvasPointerTests: XCTestCase {
+    @MainActor
+    func testLongCaptureCanTakeKeysWhenItsEditorBecomesKeyLater() async throws {
+        _ = NSApplication.shared
+        let window = PointerWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 640),
+                                   styleMask: .titled, backing: .buffered, defer: false)
+        window.key = false
+        let state = MosaicDocumentState()
+        let image = try XCTUnwrap(MosaicRenderer.makeMaskContext(width: 320, height: 2_400)?.makeImage())
+        state.openCapturedImage(image, fileName: "long.png", isScrollCapture: true)
+        let view = CanvasInteractiveView(state: state)
+        let host = try XCTUnwrap(window.contentView)
+        view.frame = host.bounds
+        host.addSubview(view)
+        view.syncStateIfNeeded()
+        func flushFocus() async {
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        }
+        // Opening from the nonactivating preview can finish before the app becomes active.
+        // AppKit can then transfer the keys without a second didBecomeKey notification.
+        await flushFocus()
+        XCTAssertFalse(window.isKeyWindow)
+        window.key = true
+        XCTAssertTrue(window.firstResponder === view)
+
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 30))
+        host.addSubview(text)
+        XCTAssertTrue(window.makeFirstResponder(text))
+        state.beginCrop()
+        view.syncStateIfNeeded()
+        await flushFocus()
+        XCTAssertTrue(window.firstResponder === text)
+
+        window.makeFirstResponder(nil)
+        state.isEditingBrushSize = true
+        state.cancelCrop()
+        view.syncStateIfNeeded()
+        await flushFocus()
+        XCTAssertFalse(window.firstResponder === view)
+    }
+
     @MainActor
     func testCapturePreviewCanTakeKeysWithoutActivatingTheApp() {
         _ = NSApplication.shared

@@ -161,8 +161,12 @@ final class CanvasInteractiveView: NSView {
 
     private func focusCanvas() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window, window.isKeyWindow,
+            // The preview may still have the keyboard. Preparing this window’s
+            // responder does not activate it or take focus from the preview.
+            guard let self, let window = self.window, window.firstResponder !== self,
                   !self.state.isEditingTextInput, !(window.firstResponder is NSTextView) else { return }
+            if !window.isKeyWindow, let responder = window.firstResponder,
+               responder !== window, responder !== window.contentView { return }
             window.makeFirstResponder(self)
         }
     }

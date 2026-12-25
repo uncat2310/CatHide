@@ -42,7 +42,7 @@ struct FilmstripBarView: View {
                 ChevronNavButton(
                     systemImage: "chevron.left",
                     enabled: state.canSelectPrevious,
-                    helpText: "上一项 (\(shortcutStore.combo(for: .previousImage).displayString))"
+                    helpText: "上一项" + shortcutStore.combo(for: .previousImage).hintSuffix
                 ) {
                     state.selectPrevious()
                 }
@@ -126,7 +126,7 @@ struct FilmstripBarView: View {
                 ChevronNavButton(
                     systemImage: "chevron.right",
                     enabled: state.canSelectNext,
-                    helpText: "下一项 (\(shortcutStore.combo(for: .nextImage).displayString))"
+                    helpText: "下一项" + shortcutStore.combo(for: .nextImage).hintSuffix
                 ) {
                     state.selectNext()
                 }
@@ -150,7 +150,7 @@ struct FilmstripBarView: View {
                 } else {
                     Text(state.queuePositionText)
                         .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Color.primary.opacity(0.75))
+                        .foregroundStyle(Color.primary.opacity(0.88))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .frame(width: counterWidth, alignment: .leading)

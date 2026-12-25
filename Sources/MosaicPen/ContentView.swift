@@ -243,7 +243,7 @@ struct ContentView: View {
                     } label: {
                         Label("返回", systemImage: "chevron.left")
                     }
-                    .help("关闭全部并返回首页 (\(shortcutStore.combo(for: .closeToHome).displayString))")
+                    .help("关闭全部并返回首页" + shortcutStore.combo(for: .closeToHome).hintSuffix)
 
                     Button {
                         openImagePanel()
@@ -252,7 +252,7 @@ struct ContentView: View {
                             .accessibilityLabel("打开")
                     }
                     .disabled(state.isCropping)
-                    .help("打开图片、PDF 或文件夹 (\(shortcutStore.combo(for: .openImage).displayString))")
+                    .help("打开图片、PDF 或文件夹" + shortcutStore.combo(for: .openImage).hintSuffix)
                 }
                 if #available(macOS 26.0, *) {
                     ToolbarSpacer(.fixed, placement: .navigation)
@@ -262,7 +262,7 @@ struct ContentView: View {
                         if !state.copyToPasteboard() { state.showToast("无法复制图片，请重试") }
                     }
                     .disabled(!state.canShareCurrentPage)
-                    .help("复制图片 (\(shortcutStore.combo(for: .copyResult).displayString))")
+                    .help("复制图片" + shortcutStore.combo(for: .copyResult).hintSuffix)
 
                     Menu {
                         Button(state.currentPDFPage == nil ? "导出图片…" : "导出 PDF…",
@@ -286,7 +286,7 @@ struct ContentView: View {
                     }
                     .menuIndicator(.hidden)
                     .disabled(!state.canShareCurrentPage)
-                    .help("导出 (\(shortcutStore.combo(for: .exportCurrent).displayString))")
+                    .help("导出" + shortcutStore.combo(for: .exportCurrent).hintSuffix)
                     AppearanceToggleButton(state: state, appearanceRawValue: $appearanceRawValue)
                 }
 
@@ -300,7 +300,7 @@ struct ContentView: View {
                         Label("撤销", systemImage: "arrow.uturn.backward")
                     }
                     .disabled(state.isCropping || !state.canUndo)
-                    .help("撤销 (\(shortcutStore.combo(for: .undo).displayString))")
+                    .help("撤销" + shortcutStore.combo(for: .undo).hintSuffix)
 
                     Button {
                         state.redo()
@@ -308,7 +308,7 @@ struct ContentView: View {
                         Label("重做", systemImage: "arrow.uturn.forward")
                     }
                     .disabled(state.isCropping || !state.canRedo)
-                    .help("重做 (\(shortcutStore.combo(for: .redo).displayString))")
+                    .help("重做" + shortcutStore.combo(for: .redo).hintSuffix)
 
                     Button {
                         state.restoreOriginal()
@@ -316,7 +316,7 @@ struct ContentView: View {
                         Label("复原", systemImage: "arrow.counterclockwise")
                     }
                     .disabled(!state.canRestore)
-                    .help("恢复原图，可撤销 (\(shortcutStore.combo(for: .clearAll).displayString))")
+                    .help("恢复原图，可撤销" + shortcutStore.combo(for: .clearAll).hintSuffix)
                 }
 
                 // Keep history separate from image actions.
@@ -367,7 +367,7 @@ struct ContentView: View {
                             .accessibilityLabel("裁剪")
                     }
                     .disabled(!state.canCrop && !state.isCropping)
-                    .help(state.currentPDFPage != nil ? "PDF 不支持裁剪" : "裁剪与旋转 (\(shortcutStore.combo(for: .toggleCrop).displayString))")
+                    .help(state.currentPDFPage != nil ? "PDF 不支持裁剪" : "裁剪与旋转" + shortcutStore.combo(for: .toggleCrop).hintSuffix)
 
                     CompareOriginalButton(state: state)
                 }
@@ -533,6 +533,7 @@ struct ContentView: View {
                                 .font(.system(size: compactTools ? 15 : 13, weight: .medium))
                             if !compactTools { Text(tool.title) }
                         }
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(tool.title)
                         .help(toolHelp(tool))
                     }
@@ -560,6 +561,8 @@ struct ContentView: View {
 
             LiquidGlassZoomControl(
                 zoomLabel: zoomLabel,
+                fitTitle: isReading ? "适宽" : "适应窗口",
+                shortcutStore: shortcutStore,
                 currentDisplayScale: currentDisplayedScale,
                 onZoomOut: { state.zoomOut(currentScale: currentFitScale) },
                 onZoomFit: { state.zoomFit() },
@@ -585,7 +588,7 @@ struct ContentView: View {
         case .pen: .toolPen
         case .arrow: .toolArrow
         }
-        return "\(tool.title) (\(shortcutStore.combo(for: action).displayString))"
+        return tool.title + shortcutStore.combo(for: action).hintSuffix
     }
 
     /// Keep the controls in one place while the selected group changes.
@@ -744,10 +747,10 @@ struct ContentView: View {
                 }
                 HStack(spacing: 3) {
                     homeAction("打开", symbol: "folder") { openImagePanel() }
-                        .help("打开图片、PDF 或文件夹 (\(shortcutStore.combo(for: .openImage).displayString))")
+                        .help("打开图片、PDF 或文件夹" + shortcutStore.combo(for: .openImage).hintSuffix)
                     ToolDivider()
                     homeAction("粘贴", symbol: "clipboard") { state.pasteFromPasteboard() }
-                        .help("从剪贴板粘贴 (\(shortcutStore.combo(for: .pasteImage).displayString))")
+                        .help("从剪贴板粘贴" + shortcutStore.combo(for: .pasteImage).hintSuffix)
                     ToolDivider()
                     homeAction("截图", symbol: "camera") { ScreenshotController.shared.start() }
                         .help("截图、长截图或录屏 " + (KeyboardShortcuts.getShortcut(for: .screenshot)?.description ?? ""))

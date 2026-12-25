@@ -53,8 +53,6 @@ struct ReadingView: View {
     @State private var copied = false
     @State private var needsAccessibility = false
     private let service = TranslationService.current
-    @Environment(\.accessibilityReduceTransparency) private var solid
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         VStack(spacing: 9) {
@@ -142,11 +140,7 @@ struct ReadingView: View {
             }
         }
         .padding(14).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(nsColor: .windowBackgroundColor).opacity(solid || contrast == .increased ? 1 : 0.62))
-        }
-        .floatingGlassRoundedRect(cornerRadius: 20)
+        .floatingGlassRoundedRect(cornerRadius: 20, textPanel: true)
         .onChange(of: table) { _, _ in fit() }
         .onChange(of: text) { _, _ in copied = false }
         .onChange(of: result) { _, _ in copied = false }

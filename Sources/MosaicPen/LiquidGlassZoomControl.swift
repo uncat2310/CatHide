@@ -3,6 +3,8 @@ import SwiftUI
 
 struct LiquidGlassZoomControl: View {
     let zoomLabel: String
+    let fitTitle: String
+    let shortcutStore: ShortcutStore
     let currentDisplayScale: CGFloat
     let onZoomOut: () -> Void
     let onZoomFit: () -> Void
@@ -120,7 +122,6 @@ struct LiquidGlassZoomControl: View {
                     }
                 }
         )
-        .help("左右拖动可缩放")
     }
 
     private func zone(forX x: CGFloat) -> Zone {
@@ -140,6 +141,9 @@ struct LiquidGlassZoomControl: View {
         height: CGFloat,
         @ViewBuilder content: () -> Content
     ) -> some View {
+        let title = zone == .fit ? fitTitle : zone == .minus ? "缩小" : "放大"
+        let action: AppShortcutAction = zone == .fit ? .zoomFit : zone == .minus ? .zoomOut : .zoomIn
+        let hint = title + shortcutStore.combo(for: action).hintSuffix
         let isHovered = !isDragging && hoverZone == zone
         let isPressed = !isDragging && pressedZone == zone
         let pressFill: Color = isPressed
@@ -147,15 +151,17 @@ struct LiquidGlassZoomControl: View {
             : Color.primary.opacity(isHovered ? 0.13 : 0)
 
         content()
-            .foregroundStyle(Color.primary.opacity(isHovered || isPressed ? 1.0 : 0.76))
+            .foregroundStyle(Color.primary.opacity(isHovered || isPressed ? 1.0 : 0.88))
             .frame(width: width, height: height)
+            .contentShape(Rectangle())
             .background(
                 Capsule()
                     .fill(pressFill)
             )
-            .help(zone == .fit ? "适应窗口，左右拖动可缩放" : zone == .minus ? "缩小" : "放大")
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(zone == .fit ? "适应窗口，当前 " + zoomLabel : zone == .minus ? "缩小" : "放大")
+            .accessibilityLabel(title)
+            .accessibilityValue(zone == .fit ? "\(Int((currentDisplayScale * 100).rounded()))%" : "")
+            .help(zone == .fit ? hint + "，左右拖动缩放" : hint)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
                 switch zone {

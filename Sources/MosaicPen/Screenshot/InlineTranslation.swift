@@ -333,7 +333,6 @@ struct InlineTranslationBar: View {
         .environment(\.tracksInactivePanel, inPanel)
 
         .padding(.horizontal, 8).padding(.vertical, 5)
-        .background { Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(0.34)) }
         .floatingGlassCapsule()
     }
 }
