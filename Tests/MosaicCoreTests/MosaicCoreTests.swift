@@ -360,6 +360,49 @@ final class MosaicCoreTests: XCTestCase {
     }
 
     @MainActor
+    func testUnreadableItemDoesNotBorrowAPreviousImageOrItsRedactions() throws {
+        let state = MosaicDocumentState()
+        let first = MosaicQueueItem(fileName: "first.png", inMemoryImage: try makeAlternatingTestImage())
+        let missing = MosaicQueueItem(fileName: "missing.png")
+        let last = MosaicQueueItem(fileName: "last.png", inMemoryImage: try makeAlternatingTestImage(width: 80))
+        state.loadQueue([first, missing, last])
+        state.commitStroke(MosaicStroke(tool: .rectangle, rect: CGRect(x: 10, y: 10, width: 30, height: 14)))
+        state.selectItem(at: 1)
+        XCTAssertNotNil(state.errorMessage)
+        XCTAssertEqual(state.currentItem?.id, first.id)
+        XCTAssertEqual(state.fileName, first.fileName)
+        XCTAssertEqual(state.strokes.count, 1)
+        state.selectItem(at: 2)
+        XCTAssertEqual(state.currentItem?.id, last.id)
+        XCTAssertEqual(state.originalImage?.width, 80)
+        XCTAssertTrue(state.queue[1].strokes.isEmpty)
+        state.removeItem(at: 2)
+        XCTAssertEqual(state.currentItem?.id, first.id)
+        XCTAssertEqual(state.strokes.count, 1)
+        XCTAssertEqual(state.originalImage?.width, 200)
+    }
+
+    @MainActor
+    func testUnreadableImportKeepsExistingCropAndMixedBatchOpensFirstReadableItem() throws {
+        let state = MosaicDocumentState()
+        let first = MosaicQueueItem(fileName: "first.png", inMemoryImage: try makeAlternatingTestImage())
+        let missing = MosaicQueueItem(fileName: "missing.png")
+        let last = MosaicQueueItem(fileName: "last.png", inMemoryImage: try makeAlternatingTestImage(width: 80))
+        state.loadQueue([first])
+        state.beginCrop()
+        state.appendQueueItems([missing])
+        XCTAssertTrue(state.isCropping)
+        XCTAssertEqual(state.currentItem?.id, first.id)
+        state.loadQueue([missing])
+        XCTAssertTrue(state.isCropping)
+        XCTAssertEqual(state.currentItem?.id, first.id)
+        state.loadQueue([missing, last])
+        XCTAssertEqual(state.currentItem?.id, last.id)
+        XCTAssertEqual(state.originalImage?.width, 80)
+        XCTAssertNotNil(state.errorMessage)
+    }
+
+    @MainActor
     func testMultiImageQueuePreservesEditsAndAutoAdvancesOnExport() throws {
         let tempDir = TestFiles.directory
             .appendingPathComponent("CatHideExportTests-\(UUID().uuidString)")
@@ -596,6 +639,16 @@ final class MosaicCoreTests: XCTestCase {
 
         XCTAssertFalse(state.setBrushSize(fromInput: "abc"))
         XCTAssertEqual(state.brushSize, MosaicDocumentState.maxBrushSize)
+    }
+
+    func testPreloadChecksBothDimensionsWithoutLimitingTheSelectedImage() throws {
+        let url = TestFiles.directory.appendingPathComponent("long-\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = try makeAlternatingTestImage(width: 31, height: 301)
+        try XCTUnwrap(MosaicRenderer.encodeImage(image, format: .png)).write(to: url)
+        XCTAssertThrowsError(try MosaicRenderer.loadOrientedImage(from: url, pixelLimit: 31 * 301 - 1))
+        XCTAssertEqual(try MosaicRenderer.loadOrientedImage(from: url, pixelLimit: 31 * 301).height, 301)
+        XCTAssertEqual(try MosaicRenderer.loadOrientedImage(from: url).width, 31)
     }
 
     @MainActor

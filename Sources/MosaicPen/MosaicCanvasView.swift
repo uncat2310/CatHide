@@ -69,6 +69,7 @@ final class CanvasInteractiveView: NSView {
     private var reportedScale: CGFloat = -1
     private var reportedReading = false
     private var lastImageIdentifier: ObjectIdentifier?
+    private var lastItemID: UUID?
     private var lastMaskRevision: Int = -1
     private var lastZoomMode: ZoomMode = .fit
     private var lastTool: MosaicTool = .mosaic
@@ -134,8 +135,28 @@ final class CanvasInteractiveView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { activeCropHandle = nil }
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        guard let window else { resetPointer(); return }
+        center.addObserver(self, selector: #selector(resetPointer), name: NSWindow.didResignKeyNotification, object: window)
         focusCanvas()
+    }
+
+    private func discardGesture() {
+        activeStroke = nil
+        arrowGesture = nil
+        activeSelectionStartPixel = nil
+        activeSelectionRectPixel = nil
+        activeCropHandle = nil
+        isPanning = false
+    }
+
+    @objc private func resetPointer() {
+        discardGesture()
+        isSpacePressed = false
+        state.isComparingOriginal = false
+        clearHoverCursor()
+        needsDisplay = true
     }
 
     private func focusCanvas() {
@@ -201,11 +222,10 @@ final class CanvasInteractiveView: NSView {
             let hadContent = tiles != nil
             tiles = nil
             lastStrokeCount = -1
-            activeStroke = nil
-            activeSelectionStartPixel = nil
-            activeSelectionRectPixel = nil
-            activeCropHandle = nil
+            discardGesture()
             lastImageIdentifier = nil
+            lastItemID = nil
+            lastTranslation = nil
             lastMaskRevision = -1
             if hadContent {
                 needsDisplay = true
@@ -214,7 +234,8 @@ final class CanvasInteractiveView: NSView {
         }
 
         let currentID = ObjectIdentifier(original)
-        let imageChanged = currentID != lastImageIdentifier
+        let itemID = state.currentItem?.id
+        let imageChanged = currentID != lastImageIdentifier || itemID != lastItemID
         let revisionChanged = state.maskRevision != lastMaskRevision || state.strokes.count != lastStrokeCount
         let zoomChanged = state.zoomMode != lastZoomMode
         let toolChanged = state.tool != lastTool
@@ -228,10 +249,7 @@ final class CanvasInteractiveView: NSView {
 
         if croppingChanged || imageChanged { focusCanvas() }
         if croppingChanged || toolChanged || imageChanged {
-            activeStroke = nil
-            activeSelectionStartPixel = nil
-            activeSelectionRectPixel = nil
-            activeCropHandle = nil
+            discardGesture()
         }
 
         let visible = activeVisiblePixelRect(for: original)
@@ -257,6 +275,7 @@ final class CanvasInteractiveView: NSView {
             tiles = ImageTiles(original: original, strokes: state.displayStrokes,
                                style: state.effectStyle, granularity: state.granularity)
             lastImageIdentifier = currentID
+            lastItemID = itemID
             lastMaskRevision = state.maskRevision
             lastStrokeCount = state.strokes.count
         }
@@ -548,15 +567,7 @@ final class CanvasInteractiveView: NSView {
             state.zoomMode = .custom(currentFitDisplayScale())
             lastZoomMode = state.zoomMode
         }
-        let rect = currentImageRect()
-        let nextOffset = clampedPanOffset(
-            CGSize(width: panOffset.width + dx, height: panOffset.height + dy),
-            imageSize: rect.size
-        )
-        if nextOffset != panOffset {
-            panOffset = nextOffset
-            needsDisplay = true
-        }
+        applyPanDelta(CGSize(width: dx, height: dy))
     }
 
     private func endPan(at location: CGPoint) {
@@ -991,6 +1002,7 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        syncStateIfNeeded()
         guard isPointerOnCanvas(atWindowPoint: event.locationInWindow) else {
             clearHoverCursor()
             return
@@ -1046,12 +1058,7 @@ final class CanvasInteractiveView: NSView {
         }
         if state.tool == .rectangle {
             guard rect.insetBy(dx: -4, dy: -4).contains(location) else { return }
-            let rawPixel = viewPointToOriginalPixel(location, imageRect: rect, displayScale: displayScale)
-            let visible = activeVisiblePixelRect(for: original)
-            let clampedStart = CGPoint(
-                x: max(visible.minX, min(visible.maxX, rawPixel.x)),
-                y: max(visible.minY, min(visible.maxY, rawPixel.y))
-            )
+            let clampedStart = clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
             activeSelectionStartPixel = clampedStart
             activeSelectionRectPixel = CGRect(origin: clampedStart, size: .zero)
             needsDisplay = true
@@ -1096,6 +1103,11 @@ final class CanvasInteractiveView: NSView {
         setNeedsDisplay(dirty)
     }
 
+    private func selectionRect(from start: CGPoint, to location: CGPoint, in original: CGImage) -> CGRect {
+        let pixel = clampedPixel(at: location, imageRect: currentImageRect(), displayScale: effectiveDisplayScale(), original: original)
+        return CGRect(x: start.x, y: start.y, width: pixel.x - start.x, height: pixel.y - start.y).standardized
+    }
+
     /// Pen and arrow stay inside the visible (cropped) part of the picture.
     private func clampedPixel(at location: CGPoint, imageRect: CGRect, displayScale: CGFloat, original: CGImage) -> CGPoint {
         let raw = viewPointToOriginalPixel(location, imageRect: imageRect, displayScale: displayScale)
@@ -1131,6 +1143,7 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard lastItemID == state.currentItem?.id else { discardGesture(); return }
         let location = convert(event.locationInWindow, from: nil)
         previousHoverPoint = hoverPoint
         hoverPoint = location
@@ -1159,66 +1172,40 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
-        if let startPixel = activeSelectionStartPixel, let original = state.originalImage {
-            let rect = currentImageRect()
-            let displayScale = effectiveDisplayScale()
-            let rawPixel = viewPointToOriginalPixel(location, imageRect: rect, displayScale: displayScale)
-            let visible = activeVisiblePixelRect(for: original)
-            let clamped = CGPoint(
-                x: max(visible.minX, min(visible.maxX, rawPixel.x)),
-                y: max(visible.minY, min(visible.maxY, rawPixel.y))
-            )
-            activeSelectionRectPixel = CGRect(
-                x: min(startPixel.x, clamped.x),
-                y: min(startPixel.y, clamped.y),
-                width: abs(clamped.x - startPixel.x),
-                height: abs(clamped.y - startPixel.y)
-            )
+        guard let original = state.originalImage else { return }
+        if let start = activeSelectionStartPixel {
+            activeSelectionRectPixel = selectionRect(from: start, to: location, in: original)
             needsDisplay = true
             return
         }
 
-        if var stroke = activeStroke, stroke.isAnnotation,
-           let original = state.originalImage {
-            let rect = currentImageRect()
-            let displayScale = effectiveDisplayScale()
-            let pixel = clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
-            if stroke.tool == .arrow {
-                guard let points = arrowGesture?.points(to: pixel, inside: activeVisiblePixelRect(for: original)) else { return }
-                stroke.points = points
-            } else if let last = stroke.points.last,
-                      hypot(pixel.x - last.x, pixel.y - last.y) >= 0.75 / max(0.1, displayScale) {
-                stroke.points.append(pixel)
-            } else {
-                return
-            }
-            activeStroke = stroke
-            needsDisplay = true
-            return
-        }
-
-        guard var stroke = activeStroke, let previousPoint = stroke.points.last else { return }
         let rect = currentImageRect()
         let displayScale = effectiveDisplayScale()
-        let pixelPoint = viewPointToOriginalPixel(location, imageRect: rect, displayScale: displayScale)
-
-        let minDistance = 0.5 / max(0.1, displayScale)
+        guard let tool = activeStroke?.tool, let previousPoint = activeStroke?.points.last,
+              let diameter = activeStroke?.diameter else { return }
+        let pixelPoint = tool.isAnnotation
+            ? clampedPixel(at: location, imageRect: rect, displayScale: displayScale, original: original)
+            : viewPointToOriginalPixel(location, imageRect: rect, displayScale: displayScale)
+        if tool == .arrow {
+            guard let points = arrowGesture?.points(to: pixelPoint, inside: activeVisiblePixelRect(for: original)) else { return }
+            activeStroke?.points = points
+            needsDisplay = true
+            return
+        }
+        let minDistance = (tool == .pen ? 0.75 : 0.5) / max(0.1, displayScale)
         if hypot(pixelPoint.x - previousPoint.x, pixelPoint.y - previousPoint.y) < minDistance {
             let cursorDirty = brushCursorDirtyRect(at: previousHoverPoint, displayScale: displayScale)
                 .union(brushCursorDirtyRect(at: hoverPoint, displayScale: displayScale))
-            if !cursorDirty.isNull {
-                setNeedsDisplay(cursorDirty)
-            }
+            if !cursorDirty.isNull { setNeedsDisplay(cursorDirty) }
             return
         }
 
-        stroke.points.append(pixelPoint)
-        activeStroke = stroke
-
+        // Mutate the sole owner so Swift can grow the path in place.
+        activeStroke?.points.append(pixelPoint)
         let dirty = segmentDirtyRect(
             from: previousPoint,
             to: pixelPoint,
-            diameter: stroke.diameter,
+            diameter: diameter,
             displayScale: displayScale,
             imageRect: rect
         )
@@ -1228,6 +1215,7 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard lastItemID == state.currentItem?.id else { discardGesture(); return }
         defer {
             if !isPointerOnCanvas(atWindowPoint: event.locationInWindow) { clearHoverCursor() }
         }
@@ -1243,11 +1231,12 @@ final class CanvasInteractiveView: NSView {
             return
         }
 
-        if activeSelectionStartPixel != nil {
-            let finalRect = activeSelectionRectPixel
+        if let start = activeSelectionStartPixel, let original = state.originalImage {
+            // A fast drag may have no intervening mouseDragged event.
+            let finalRect = selectionRect(from: start, to: convert(event.locationInWindow, from: nil), in: original)
             activeSelectionStartPixel = nil
             activeSelectionRectPixel = nil
-            if let finalRect, finalRect.width >= 2, finalRect.height >= 2 {
+            if finalRect.width >= 2, finalRect.height >= 2 {
                 let stroke = MosaicStroke(
                     tool: .rectangle,
                     rect: finalRect,
@@ -1262,6 +1251,7 @@ final class CanvasInteractiveView: NSView {
         }
 
         guard var stroke = activeStroke else { return }
+        activeStroke = nil
         if stroke.isAnnotation, let original = state.originalImage {
             let tip = clampedPixel(at: convert(event.locationInWindow, from: nil), imageRect: currentImageRect(),
                                    displayScale: effectiveDisplayScale(), original: original)
@@ -1276,7 +1266,6 @@ final class CanvasInteractiveView: NSView {
             if stroke.points.last != end { stroke.points.append(end) }
         }
         arrowGesture = nil
-        activeStroke = nil
         needsDisplay = true
         // A click with the pen is a dot. The arrow needs a direction.
         if stroke.tool == .arrow, let a = stroke.points.first, let b = stroke.points.last,
@@ -1389,6 +1378,11 @@ final class CanvasInteractiveView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53, activeStroke != nil || activeSelectionStartPixel != nil {
+            discardGesture()
+            needsDisplay = true
+            return
+        }
         if let sampler, event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
             switch event.keyCode {
             case 53 where sampler.picking: sampler.picking = false; return

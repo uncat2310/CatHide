@@ -17,7 +17,10 @@ public final class MosaicDocumentState {
         guard let originalImage else { return nil }
         if let cached = currentEntry?.preview { return cached }
         let pair = MosaicRenderer.makePreviewImage(from: originalImage)
-        if let id = currentItem?.id { preparedImageCache[id]?.preview = pair }
+        if let id = currentItem?.id, var entry = currentEntry {
+            entry.preview = pair
+            cachePreparedEntry(entry, for: id)
+        }
         return pair
     }
     public var previewOriginalImage: CGImage? { preview?.image }
@@ -126,7 +129,7 @@ public final class MosaicDocumentState {
     @ObservationIgnored
     public var pdfPasswordProvider: ((String, Bool) -> String?)?
     @ObservationIgnored
-    private var cancelBusyRequested = false
+    private var detectionTask: Task<Void, Error>?
 
     public struct SuggestionSession: Equatable, Sendable {
         public let itemID: UUID
@@ -163,6 +166,7 @@ public final class MosaicDocumentState {
     }
 
     private struct CropBackup {
+        let original: CGImage
         let zoom: ZoomMode
         let cropRect: NormalizedCropRect
         let rotationQuarterTurns: Int
@@ -176,6 +180,17 @@ public final class MosaicDocumentState {
     private var thumbnailTask: Task<Void, Never>?
     @ObservationIgnored
     private var preloadTask: Task<Void, Never>?
+    private let preloader = Preloader()
+
+    /// A cancelled decode can finish, but fast page switches must not pile up
+    /// multiple full-size image allocations in parallel.
+    private actor Preloader {
+        func load(_ item: MosaicQueueItem, pixelLimit: Int) -> PreparedImageEntry? {
+            guard !Task.isCancelled else { return nil }
+            return try? MosaicDocumentState.prepare(item, pixelLimit: pixelLimit)
+        }
+    }
+
     @ObservationIgnored
     private var preparedImageCache: [UUID: PreparedImageEntry] = [:]
     @ObservationIgnored
@@ -245,8 +260,12 @@ public final class MosaicDocumentState {
         isMultiImageMode && currentIndex < queue.count - 1
     }
 
+    private func includedInBatch(_ index: Int) -> Bool {
+        queue[index].hasEdits || (index == currentIndex && translatedPage != nil)
+    }
+
     public var modifiedCount: Int {
-        queue.filter(\.hasEdits).count
+        queue.indices.count(where: includedInBatch)
     }
 
     public var unsavedCount: Int {
@@ -263,7 +282,7 @@ public final class MosaicDocumentState {
     }
 
     public var canUndo: Bool {
-        suggestions == nil && (!strokes.isEmpty || pendingRestoreUndo != nil)
+        !isCropping && suggestions == nil && (!strokes.isEmpty || pendingRestoreUndo != nil || currentItem?.crops.last != nil)
     }
 
     /// 复原: there is something to take back to the original picture.
@@ -303,7 +322,7 @@ public final class MosaicDocumentState {
     }
 
     public var canRedo: Bool {
-        !redoStack.isEmpty && suggestions == nil
+        !isCropping && suggestions == nil && (!redoStack.isEmpty || currentItem?.redoCrops.last != nil)
     }
 
     public var imageDimensionsText: String {
@@ -355,13 +374,21 @@ public final class MosaicDocumentState {
 
     public var brushDiameterInOriginalPixels: CGFloat { brushSize }
 
+    public func loadImages(from urls: [URL]) { openURLs(urls, append: false) }
+
+    public func appendImages(from urls: [URL]) { openURLs(urls, append: true) }
+
     /// Images become one item each; a PDF one item per page (after asking for its password).
-    private func makeQueueItems(from urls: [URL]) -> [MosaicQueueItem]? {
-        let fileURLs = MosaicRenderer.collectImageURLs(from: urls)
-        guard !fileURLs.isEmpty else {
+    private func openURLs(_ urls: [URL], append: Bool) {
+        let files = MosaicRenderer.collectImageURLs(from: urls)
+        guard !files.isEmpty else {
             errorMessage = "未找到图片或 PDF"
-            return nil
+            return
         }
+        openFiles(files, append: append)
+    }
+
+    private func openFiles(_ fileURLs: [URL], append: Bool) {
         var items: [MosaicQueueItem] = []
         var problems: [String] = []
         for url in fileURLs {
@@ -383,56 +410,46 @@ public final class MosaicDocumentState {
                 ))
             }
         }
+        errorMessage = nil
+        openItems(items, append: append && !queue.isEmpty)
         if !problems.isEmpty {
+            if let errorMessage { problems.append(errorMessage) }
             errorMessage = problems.joined(separator: "\n")
         }
-        return items.isEmpty ? nil : items
-    }
-
-    public func loadImages(from urls: [URL]) {
-        guard let items = makeQueueItems(from: urls) else { return }
-        loadQueue(items)
-    }
-
-    public func appendImages(from urls: [URL]) {
-        guard let items = makeQueueItems(from: urls) else { return }
-        appendQueueItems(items)
     }
 
     public func appendQueueItems(_ items: [MosaicQueueItem]) {
-        guard !items.isEmpty else { return }
-        guard hasImage || !queue.isEmpty else {
-            loadQueue(items)
-            return
-        }
-        // A Finder open, paste or a new capture can arrive during an unfinished crop.
-        // Restore its backup before changing the current index.
-        if isCropping { cancelCrop() }
-        suggestions = nil
-        syncCurrentQueueItem(resetExportedIfChanged: false)
-        let firstInsertedIndex = queue.count
-        queue.append(contentsOf: items)
-        currentIndex = firstInsertedIndex
-        activateItem(at: firstInsertedIndex)
-        startThumbnailGeneration()
-        startImagePreloading(around: firstInsertedIndex)
-        showToast(items.allSatisfy({ $0.pdfPage != nil }) ? "已追加 \(items.count) 页" : "已追加 \(items.count) 项")
+        openItems(items, append: !queue.isEmpty)
     }
 
     public func loadQueue(_ items: [MosaicQueueItem]) {
+        openItems(items, append: false)
+    }
+
+    private func openItems(_ items: [MosaicQueueItem], append: Bool) {
         guard !items.isEmpty else { return }
-        thumbnailTask?.cancel()
-        preloadTask?.cancel()
-        clearPreparedImageCache()
-        isCropping = false
-        cropBackup = nil
-        suggestions = nil
-        PDFDocumentStore.shared.retain(only: Set(items.compactMap { $0.pdfPage?.documentID }))
-        queue = items
-        currentIndex = 0
-        activateItem(at: 0)
+        // Never attach the previous canvas to an unreadable file. Keep the
+        // batch intact so a temporarily missing file can be retried.
+        guard let (first, entry) = firstReadable(items, at: items.indices, cached: false) else {
+            PDFDocumentStore.shared.retain(only: Set(queue.compactMap { $0.pdfPage?.documentID }))
+            return
+        }
+        let offset = append ? queue.count : 0
+        if append {
+            if isCropping { cancelCrop() }
+            syncCurrentQueueItem(resetExportedIfChanged: false)
+            queue.append(contentsOf: items)
+        } else {
+            clearPreparedImageCache()
+            PDFDocumentStore.shared.retain(only: Set(items.compactMap { $0.pdfPage?.documentID }))
+            queue = items
+        }
+        activate(entry, at: offset + first)
         startThumbnailGeneration()
-        startImagePreloading(around: 0)
+        if append {
+            showToast(items.allSatisfy({ $0.pdfPage != nil }) ? "已追加 \(items.count) 页" : "已追加 \(items.count) 项")
+            return
+        }
         if items.count > 1 {
             let docs = Set(items.compactMap { $0.pdfPage?.documentID })
             let images = items.filter { $0.pdfPage == nil }.count
@@ -465,6 +482,7 @@ public final class MosaicDocumentState {
         )
         queue = [item]
         currentIndex = 0
+        errorMessage = nil
         let entry = PreparedImageEntry(original: cgImage, rotationQuarterTurns: item.rotationQuarterTurns)
         cachePreparedEntry(entry, for: item.id)
         applyPreparedEntry(entry, item: item)
@@ -492,14 +510,11 @@ public final class MosaicDocumentState {
             thumbnail: MosaicRenderer.makeThumbnail(from: image),
             isScrollCapture: isScrollCapture
         )
-        if hasImage {
-            appendQueueItems([item])
-        } else {
-            loadQueue([item])
-        }
+        appendQueueItems([item])
     }
 
     private func startThumbnailGeneration() {
+        thumbnailTask?.cancel()
         let itemsSnapshot = queue.enumerated().compactMap { index, item -> (Int, UUID, URL?, CGImage?, PDFPageRef?)? in
             if item.thumbnail != nil { return nil }
             return (index, item.id, item.sourceURL, item.inMemoryImage, item.pdfPage)
@@ -525,7 +540,7 @@ public final class MosaicDocumentState {
                 if Task.isCancelled { return }
                 guard let self,
                       self.queue.indices.contains(index),
-                      self.queue[index].id == itemID else { continue }
+                      self.queue[index].id == itemID, self.queue[index].thumbnail == nil else { continue }
                 if let thumb {
                     self.queue[index].thumbnail = thumb
                 }
@@ -534,13 +549,12 @@ public final class MosaicDocumentState {
     }
 
     public func selectItem(at index: Int) {
-        guard queue.indices.contains(index), index != currentIndex else { return }
+        guard queue.indices.contains(index), index != currentIndex,
+              let (_, entry) = firstReadable(queue, at: [index]) else { return }
         if isCropping { cancelCrop() }
         suggestions = nil
         syncCurrentQueueItem(resetExportedIfChanged: false)
-        currentIndex = index
-        activateItem(at: index)
-        startImagePreloading(around: index)
+        activate(entry, at: index)
     }
 
     public func selectPrevious() {
@@ -561,28 +575,22 @@ public final class MosaicDocumentState {
         }
 
         let removed = queue[index]
-        if suggestions?.itemID == removed.id { suggestions = nil }
-        preparedImageCache.removeValue(forKey: removed.id)
-
         if index == currentIndex {
-            syncCurrentQueueItem(resetExportedIfChanged: false)
-        }
-
-        let wasCurrent = index == currentIndex
-        queue.remove(at: index)
-
-        if index < currentIndex {
-            currentIndex -= 1
-        } else if currentIndex >= queue.count {
-            currentIndex = queue.count - 1
-        }
-
-        if wasCurrent {
-            isCropping = false
-            cropBackup = nil
-            activateItem(at: currentIndex)
+            // Try the item to the right, then the preceding entries. If every
+            // alternative failed, leave the only usable canvas in place.
+            let count = queue.count
+            let others = (1..<count).lazy.map { $0 < count - index ? index + $0 : count - 1 - $0 }
+            guard let (next, entry) = firstReadable(queue, at: others) else { return }
+            queue.remove(at: index)
+            activate(entry, at: next > index ? next - 1 : next)
+        } else {
+            stopDetection()
+            queue.remove(at: index)
+            if index < currentIndex { currentIndex -= 1 }
             startImagePreloading(around: currentIndex)
         }
+        preparedImageCache.removeValue(forKey: removed.id)
+        startThumbnailGeneration()
         PDFDocumentStore.shared.retain(only: Set(queue.compactMap { $0.pdfPage?.documentID }))
         showToast("已从列表移除")
     }
@@ -598,44 +606,47 @@ public final class MosaicDocumentState {
         return nil
     }
 
-    private func activateItem(at index: Int) {
-        guard queue.indices.contains(index) else { return }
-        let item = queue[index]
-        do {
-            let entry: PreparedImageEntry
-            if let cached = preparedImageCache[item.id], cached.rotationQuarterTurns == item.rotationQuarterTurns {
-                entry = cached
-            } else {
-                entry = try Self.prepare(item)
-            }
-            cachePreparedEntry(entry, for: item.id)
-            applyPreparedEntry(entry, item: item)
-        } catch {
-            errorMessage = error.localizedDescription
+    private func firstReadable(_ items: [MosaicQueueItem], at indices: some Sequence<Int>,
+                               cached: Bool = true) -> (Int, PreparedImageEntry)? {
+        errorMessage = nil
+        for i in indices {
+            let item = items[i]
+            if cached, let entry = preparedImageCache[item.id],
+               entry.rotationQuarterTurns == item.rotationQuarterTurns { return (i, entry) }
+            do { return (i, try Self.prepare(item)) }
+            catch { errorMessage = "\(item.fileName) 打开失败" }
         }
+        return nil
     }
 
-    nonisolated private static func prepare(_ item: MosaicQueueItem) throws -> PreparedImageEntry {
-        let raw = try loadSourceImage(for: item)
-        return PreparedImageEntry(original: MosaicRenderer.rotateImage(raw, quarterTurns: item.rotationQuarterTurns),
-                                  rotationQuarterTurns: item.rotationQuarterTurns)
+    private func activate(_ entry: PreparedImageEntry, at index: Int) {
+        isCropping = false
+        cropBackup = nil
+        suggestions = nil
+        currentIndex = index
+        cachePreparedEntry(entry, for: queue[index].id)
+        applyPreparedEntry(entry, item: queue[index])
+        startImagePreloading(around: index)
     }
 
-    /// The item's pixels before rotation: the decoded image, or the PDF page rendered now.
-    nonisolated private static func loadSourceImage(for item: MosaicQueueItem) throws -> CGImage {
+    nonisolated private static func prepare(_ item: MosaicQueueItem, pixelLimit: Int = .max) throws -> PreparedImageEntry {
+        let turns = item.rotationQuarterTurns
+        let image: CGImage?
         if let page = item.pdfPage {
-            guard let rendered = PDFDocumentStore.shared.renderPage(documentID: page.documentID, index: page.pageIndex) else {
-                throw MosaicRenderError.invalidImageFile
-            }
-            return rendered
+            let size = PDFDocumentStore.pixelSize(forPageSize: page.pageSize)
+            guard size.width * size.height <= pixelLimit else { throw MosaicRenderError.invalidImageFile }
+            image = PDFDocumentStore.shared.renderPage(documentID: page.documentID, index: page.pageIndex)
+                .flatMap { MosaicRenderer.rotated($0, quarterTurns: turns) }
+        } else if let raw = item.inMemoryImage {
+            guard raw.width <= pixelLimit / max(1, raw.height) else { throw MosaicRenderError.invalidImageFile }
+            image = MosaicRenderer.rotated(raw, quarterTurns: turns)
+        } else if let url = item.sourceURL {
+            image = try MosaicRenderer.loadOrientedImage(from: url, pixelLimit: pixelLimit, quarterTurns: turns)
+        } else {
+            image = nil
         }
-        if let inMemory = item.inMemoryImage {
-            return inMemory
-        }
-        if let url = item.sourceURL {
-            return try MosaicRenderer.loadOrientedImage(from: url)
-        }
-        throw MosaicRenderError.invalidImageFile
+        guard let image else { throw MosaicRenderError.invalidImageFile }
+        return PreparedImageEntry(original: image, rotationQuarterTurns: turns)
     }
 
     private func neighbors(of index: Int) -> [MosaicQueueItem] {
@@ -645,14 +656,17 @@ public final class MosaicDocumentState {
     private func startImagePreloading(around centerIndex: Int) {
         preloadTask?.cancel()
         let candidates = neighbors(of: centerIndex).filter { preparedImageCache[$0.id] == nil }
-        guard !candidates.isEmpty, (currentEntry?.byteCount ?? 0) < preparedImageBudget else { return }
-        preloadTask = Task { @MainActor [weak self] in
+        guard !candidates.isEmpty else { return }
+        preloadTask = Task(priority: .utility) { @MainActor [weak self, preloader] in
             for item in candidates {
-                guard !Task.isCancelled else { return }
-                let entry = await Task.detached(priority: .utility) { try? Self.prepare(item) }.value
-                guard !Task.isCancelled, let self, self.currentIndex == centerIndex,
-                      self.preparedImageCache[item.id] == nil, let entry else { continue }
-                self.cachePreparedEntry(entry, for: item.id)
+                guard !Task.isCancelled, let self else { return }
+                let used = preparedImageCache.values.reduce(0) { $0 + $1.byteCount }
+                guard used < preparedImageBudget else { return }
+                let limit = (preparedImageBudget - used) / 4
+                guard let entry = await preloader.load(item, pixelLimit: limit),
+                      !Task.isCancelled, currentIndex == centerIndex,
+                      preparedImageCache[item.id] == nil else { continue }
+                cachePreparedEntry(entry, for: item.id)
             }
         }
     }
@@ -678,6 +692,7 @@ public final class MosaicDocumentState {
     }
 
     private func applyPreparedEntry(_ entry: PreparedImageEntry, item: MosaicQueueItem) {
+        stopDetection()
         self.originalImage = entry.original
         self.sourceURL = item.sourceURL
         self.fileName = item.fileName
@@ -693,7 +708,6 @@ public final class MosaicDocumentState {
         self.strokes = item.strokes
         self.redoStack = item.redoStack
         self.zoomMode = .fit
-        self.errorMessage = nil
         self.maskRevision += 1
     }
 
@@ -717,7 +731,9 @@ public final class MosaicDocumentState {
         ]) as? [URL], !urls.isEmpty {
             let imageURLs = MosaicRenderer.collectImageURLs(from: urls)
             if !imageURLs.isEmpty {
-                appendImages(from: imageURLs)
+                let count = queue.count
+                openFiles(imageURLs, append: true)
+                guard queue.count > count else { return false }
                 if imageURLs.count == 1 {
                     showToast("已导入粘贴的图片")
                 }
@@ -754,32 +770,57 @@ public final class MosaicDocumentState {
     }
 
     public func commitStroke(_ stroke: MosaicStroke) {
+        guard !isCropping, suggestions == nil else { return }
         guard !stroke.points.isEmpty || stroke.rect != nil else { return }
         guard stroke.tool != .eraser || !strokes.isEmpty else { return }
-        restoreSnapshot = nil
         strokes.append(stroke)
+        commitMarks()
+    }
+
+    private func commitMarks() {
+        restoreSnapshot = nil
         redoStack.removeAll()
+        if currentItem?.redoCrops.last != nil { queue[currentIndex].redoCrops.removeAll() }
         syncCurrentQueueItem()
+    }
+
+    /// A failed rotation must leave the checkpoint and the previous stroke in place.
+    private func stepCrop(forward: Bool) -> Bool {
+        guard let next = forward ? currentItem?.redoCrops.last : currentItem?.crops.last,
+              next.count == strokes.count else { return false }
+        let previous = MosaicQueueItem.CropStep(count: strokes.count, rect: cropRect, turns: rotationQuarterTurns)
+        let delta = next.turns - rotationQuarterTurns
+        guard applyEditState(strokes: reoriented(strokes, by: delta), redoStack: reoriented(redoStack, by: delta),
+                             cropRect: next.rect, rotationQuarterTurns: next.turns) else { return true }
+        if forward {
+            queue[currentIndex].redoCrops.removeLast()
+            queue[currentIndex].crops.append(previous)
+        } else {
+            queue[currentIndex].crops.removeLast()
+            queue[currentIndex].redoCrops.append(previous)
+        }
+        return true
     }
 
     /// One step back; strokes added together (one 自动识别 apply) go back together.
     public func undo() {
-        guard suggestions == nil else { return }
+        guard canUndo else { return }
         if let snapshot = pendingRestoreUndo {
-            restoreSnapshot = nil
-            applyEditState(
+            guard applyEditState(
                 strokes: snapshot.strokes,
                 redoStack: snapshot.redoStack,
                 cropRect: snapshot.cropRect,
                 rotationQuarterTurns: snapshot.rotationQuarterTurns
-            )
+            ) else { return }
+            restoreSnapshot = nil
             showToast("已撤销复原")
             return
         }
-        guard let last = strokes.popLast() else { return }
+        guard !stepCrop(forward: false), let last = strokes.popLast() else { return }
         redoStack.append(last)
         if let group = last.group {
-            while let prev = strokes.last, prev.group == group {
+            let floor = currentItem?.crops.last?.count ?? 0
+            while strokes.count > floor, strokes.last?.group == group {
                 redoStack.append(strokes.removeLast())
             }
         }
@@ -788,10 +829,11 @@ public final class MosaicDocumentState {
     }
 
     public func redo() {
-        guard suggestions == nil, let next = redoStack.popLast() else { return }
+        guard canRedo, !stepCrop(forward: true), let next = redoStack.popLast() else { return }
         strokes.append(next)
         if let group = next.group {
-            while let following = redoStack.last, following.group == group {
+            let ceiling = currentItem?.redoCrops.last?.count ?? Int.max
+            while strokes.count < ceiling, redoStack.last?.group == group {
                 strokes.append(redoStack.removeLast())
             }
         }
@@ -803,14 +845,17 @@ public final class MosaicDocumentState {
     /// One 撤销 brings everything back.
     public func restoreOriginal() {
         guard canRestore, queue.indices.contains(currentIndex) else { return }
-        restoreSnapshot = RestoreSnapshot(
+        let snapshot = RestoreSnapshot(
             itemID: queue[currentIndex].id,
             strokes: strokes,
             redoStack: redoStack,
             cropRect: cropRect,
             rotationQuarterTurns: rotationQuarterTurns
         )
-        applyEditState(strokes: [], redoStack: [], cropRect: .full, rotationQuarterTurns: 0)
+        guard applyEditState(strokes: [], redoStack: [], cropRect: .full, rotationQuarterTurns: 0) else { return }
+        queue[currentIndex].crops.removeAll()
+        queue[currentIndex].redoCrops.removeAll()
+        restoreSnapshot = snapshot
         showToast("已恢复原图，可撤销")
     }
 
@@ -824,29 +869,23 @@ public final class MosaicDocumentState {
         redoStack newRedo: [MosaicStroke],
         cropRect newCrop: NormalizedCropRect,
         rotationQuarterTurns newRotation: Int
-    ) {
-        guard queue.indices.contains(currentIndex) else { return }
-        let rotationChanged = newRotation != rotationQuarterTurns
+    ) -> Bool {
+        guard queue.indices.contains(currentIndex), let originalImage else { return false }
+        if newRotation != rotationQuarterTurns {
+            guard let rotated = MosaicRenderer.rotated(originalImage, quarterTurns: newRotation - rotationQuarterTurns) else {
+                errorMessage = "无法旋转图片"
+                return false
+            }
+            setOrientation(rotated, turns: newRotation)
+        }
         strokes = newStrokes
         redoStack = newRedo
         cropRect = newCrop
         draftCropRect = newCrop
-        rotationQuarterTurns = newRotation
-        queue[currentIndex].strokes = newStrokes
-        queue[currentIndex].redoStack = newRedo
-        queue[currentIndex].cropRect = newCrop
-        queue[currentIndex].rotationQuarterTurns = newRotation
-        if rotationChanged {
-            // The picture is stored turned; prepare it again the right way round.
-            preparedImageCache.removeValue(forKey: queue[currentIndex].id)
-            activateItem(at: currentIndex)
-            if let preview = originalImage {
-                queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: preview)
-            }
-        }
         maskRevision += 1
         zoomMode = .fit
         syncCurrentQueueItem()
+        return true
     }
 
     public func closeAllImages() {
@@ -858,8 +897,7 @@ public final class MosaicDocumentState {
         clearPreparedImageCache()
         PDFDocumentStore.shared.retain(only: [])
         suggestions = nil
-        cancelBusyRequested = true
-        busyMessage = nil
+        stopDetection()
         originalImage = nil
         sourceURL = nil
         fileName = "猫猫藏藏"
@@ -875,6 +913,7 @@ public final class MosaicDocumentState {
         rotationQuarterTurns = 0
         isComparingOriginal = false
         queue.removeAll()
+        restoreSnapshot = nil
         currentIndex = 0
         strokes.removeAll()
         redoStack.removeAll()
@@ -918,8 +957,9 @@ public final class MosaicDocumentState {
     }
 
     public func beginCrop() {
-        guard canCrop, !isCropping else { return }
+        guard canCrop, !isCropping, let originalImage else { return }
         cropBackup = CropBackup(
+            original: originalImage,
             zoom: zoomMode,
             cropRect: cropRect,
             rotationQuarterTurns: rotationQuarterTurns,
@@ -927,7 +967,7 @@ public final class MosaicDocumentState {
             redoStack: redoStack
         )
         if !cropRect.isFull || (currentItem?.isScrollCapture != true &&
-            (originalImage.map { CGFloat($0.height) <= CGFloat($0.width) * 2.5 } ?? true)) {
+            CGFloat(originalImage.height) <= CGFloat(originalImage.width) * 2.5) {
             zoomMode = .fit
         }
         cropViewport = nil
@@ -974,52 +1014,57 @@ public final class MosaicDocumentState {
         cropAspectPreset = .free
     }
 
-    public func rotateClockwiseInCrop() {
-        guard let originalImage else { return }
-        let oldW = CGFloat(originalImage.width)
-        let oldH = CGFloat(originalImage.height)
-
-        func rotateStroke(_ stroke: MosaicStroke) -> MosaicStroke {
-            let rotatedPoints = stroke.points.map {
-                CanvasNavigationMath.rotatePointClockwise($0, originalWidth: oldW, originalHeight: oldH)
-            }
-            let rotatedRect = stroke.rect.map {
-                CanvasNavigationMath.rotateRectClockwise($0, originalWidth: oldW, originalHeight: oldH)
-            }
-            return MosaicStroke(
-                tool: stroke.tool,
-                diameter: stroke.diameter,
-                points: rotatedPoints,
-                rect: rotatedRect,
-                effectStyle: stroke.effectStyle,
-                granularity: stroke.granularity,
-                group: stroke.group
-            )
+    private func reoriented(_ list: [MosaicStroke], by turns: Int) -> [MosaicStroke] {
+        guard turns != 0, !list.isEmpty, let originalImage else { return list }
+        let transform = CanvasNavigationMath.rotation(turns, width: CGFloat(originalImage.width),
+                                                       height: CGFloat(originalImage.height))
+        return list.map { stroke in
+            MosaicStroke(tool: stroke.tool, diameter: stroke.diameter,
+                         points: stroke.points.map { $0.applying(transform) }, rect: stroke.rect?.applying(transform),
+                         effectStyle: stroke.effectStyle, granularity: stroke.granularity,
+                         group: stroke.group, color: stroke.color)
         }
+    }
 
-        strokes = strokes.map(rotateStroke)
-        redoStack = redoStack.map(rotateStroke)
+    public func rotateClockwiseInCrop() {
+        guard isCropping, let originalImage else { return }
+        let turns = (rotationQuarterTurns + 1) % 4
+        let source = cropBackup?.original ?? originalImage
+        let delta = turns - (cropBackup?.rotationQuarterTurns ?? rotationQuarterTurns)
+        guard let rotated = MosaicRenderer.rotated(source, quarterTurns: delta) else {
+            errorMessage = "无法旋转图片"
+            return
+        }
+        strokes = reoriented(strokes, by: 1)
+        redoStack = reoriented(redoStack, by: 1)
         draftCropRect = CanvasNavigationMath.rotateNormalizedCropClockwise(draftCropRect)
-        rotationQuarterTurns = (rotationQuarterTurns + 1) % 4
+        setOrientation(rotated, turns: turns)
+        maskRevision += 1
+        zoomMode = .fit
+    }
 
-        let rotatedOriginal = MosaicRenderer.rotateImage(originalImage, quarterTurns: 1)
-        let entry = PreparedImageEntry(original: rotatedOriginal, rotationQuarterTurns: rotationQuarterTurns)
-        self.originalImage = entry.original
-        self.maskRevision += 1
-        self.zoomMode = .fit
-
-        if queue.indices.contains(currentIndex) {
-            let itemID = queue[currentIndex].id
-            cachePreparedEntry(entry, for: itemID)
-            queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: entry.original)
-            syncCurrentQueueItem()
+    private func setOrientation(_ image: CGImage, turns: Int) {
+        rotationQuarterTurns = turns
+        originalImage = image
+        if let id = currentItem?.id {
+            cachePreparedEntry(PreparedImageEntry(original: image, rotationQuarterTurns: turns), for: id)
+            if !isCropping { queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: image) }
         }
     }
 
     public func applyCrop() {
         guard isCropping else { return }
-        restoreSnapshot = nil
-        let changed = draftCropRect != cropRect || cropBackup?.rotationQuarterTurns != rotationQuarterTurns
+        let rotated = cropBackup?.rotationQuarterTurns != rotationQuarterTurns
+        let changed = draftCropRect != cropRect || rotated
+        if changed, let backup = cropBackup, queue.indices.contains(currentIndex) {
+            restoreSnapshot = nil
+            queue[currentIndex].crops.append(.init(count: backup.strokes.count, rect: backup.cropRect,
+                                                   turns: backup.rotationQuarterTurns))
+            queue[currentIndex].redoCrops.removeAll()
+        }
+        if rotated, let originalImage, queue.indices.contains(currentIndex) {
+            queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: originalImage)
+        }
         cropRect = draftCropRect
         isCropping = false
         cropBackup = nil
@@ -1034,21 +1079,11 @@ public final class MosaicDocumentState {
             cropRect = backup.cropRect
             strokes = backup.strokes
             redoStack = backup.redoStack
-            let rotationChanged = rotationQuarterTurns != backup.rotationQuarterTurns
-            rotationQuarterTurns = backup.rotationQuarterTurns
-            if queue.indices.contains(currentIndex) {
-                queue[currentIndex].cropRect = backup.cropRect
-                queue[currentIndex].rotationQuarterTurns = backup.rotationQuarterTurns
-                queue[currentIndex].strokes = backup.strokes
-                queue[currentIndex].redoStack = backup.redoStack
-                if rotationChanged {
-                    preparedImageCache.removeValue(forKey: queue[currentIndex].id)
-                    activateItem(at: currentIndex)
-                    if let currentOrig = self.originalImage {
-                        queue[currentIndex].thumbnail = MosaicRenderer.makeThumbnail(from: currentOrig)
-                    }
-                }
+            draftCropRect = backup.cropRect
+            if rotationQuarterTurns != backup.rotationQuarterTurns {
+                setOrientation(backup.original, turns: backup.rotationQuarterTurns)
             }
+            syncCurrentQueueItem(resetExportedIfChanged: false)
             maskRevision += 1
         }
         zoomMode = cropBackup?.zoom ?? .fit
@@ -1105,8 +1140,8 @@ public final class MosaicDocumentState {
     }
 
     public func renderFinalImage() -> CGImage? {
-        guard suggestions == nil else { return nil }
-        if translationID != nil { return translatedPage }
+        guard canShareCurrentPage else { return nil }
+        if let translatedPage { return translatedPage }
         guard let originalImage else { return nil }
         return MosaicRenderer.renderFinalImage(
             original: originalImage,
@@ -1151,7 +1186,8 @@ public final class MosaicDocumentState {
         if queue.indices.contains(currentIndex) {
             queue[currentIndex].isExported = true
         }
-        finishExport(done: currentPDFPage == nil ? "已导出图片" : "已导出当前页")
+        if currentPDFPage != nil { showToast("已导出当前页") }
+        else { finishExport(done: "已导出图片") }
     }
 
     /// After an export: move on to the next item that still needs exporting.
@@ -1160,67 +1196,72 @@ public final class MosaicDocumentState {
             showToast(done)
             return
         }
-        let doc = currentPDFPage?.documentID
-        let next = nextUnexportedIndex(after: currentIndex).flatMap { idx -> Int? in
-            // Pages of a PDF just exported as a whole are done too.
-            if let doc, queue[idx].pdfPage?.documentID == doc { return nil }
-            return idx
-        }
-        if let next {
+        if let next = nextUnexportedIndex(after: currentIndex) {
             selectItem(at: next)
-            showToast("\(done) · 下一项 (\(next + 1)/\(queue.count))")
+            showToast(currentIndex == next ? "\(done) · 下一项 (\(next + 1)/\(queue.count))" : done)
         } else {
             showToast("\(done)（本批已全部完成）")
         }
     }
 
-    /// The pages of one PDF in order, rasterised with their strokes, at their original size.
-    private func renderedPDFPages(documentID: UUID) throws -> [(image: CGImage, size: CGSize)] {
-        try queue.indices.filter { queue[$0].pdfPage?.documentID == documentID }.map { idx in
+    /// Both exports stream the document, including untouched pages, in queue order.
+    @discardableResult
+    private func writePDF(_ documentID: UUID, to url: URL) throws -> Int {
+        let indices = queue.indices.filter { queue[$0].pdfPage?.documentID == documentID }
+        try PDFSupport.writeImagePDF(count: indices.count, to: url) { offset in
+            let idx = indices[offset]
             let item = queue[idx]
             guard let page = item.pdfPage else { throw MosaicRenderError.failedToEncodeImage }
-            let source: CGImage
-            if idx == currentIndex, let originalImage {
-                source = originalImage
-            } else {
-                source = try Self.loadSourceImage(for: item)
-            }
-            guard let rendered = MosaicRenderer.renderFinalImage(
-                original: source,
-                strokes: item.strokes,
-                granularity: item.granularity,
-                style: item.effectStyle
-            ) else { throw MosaicRenderError.failedToEncodeImage }
-            return (rendered, page.pageSize)
+            return (try renderedPage(at: idx), page.pageSize)
         }
+        for idx in indices { queue[idx].isExported = true }
+        return indices.count
+    }
+
+    /// The active page includes the current translation. An unfinished
+    /// preview may never silently fall back to the untranslated source.
+    private func renderedPage(at index: Int) throws -> CGImage {
+        if index == currentIndex {
+            guard let image = renderFinalImage() else { throw MosaicRenderError.failedToEncodeImage }
+            return image
+        }
+        let item = queue[index]
+        let source: CGImage
+        if let cached = preparedImageCache[item.id], cached.rotationQuarterTurns == item.rotationQuarterTurns {
+            source = cached.original
+        } else {
+            source = try Self.prepare(item).original
+        }
+        guard let image = MosaicRenderer.renderFinalImage(
+            original: source, strokes: item.strokes, granularity: item.granularity,
+            style: item.effectStyle, cropRect: item.cropRect
+        ) else { throw MosaicRenderError.failedToEncodeImage }
+        return image
     }
 
     /// Writes the whole PDF as pictures only, so masked text is gone from the file.
     public func exportPDF(documentID: UUID, to url: URL) throws {
+        guard canShareCurrentPage else { throw MosaicRenderError.failedToEncodeImage }
         syncCurrentQueueItem(resetExportedIfChanged: false)
-        let pages = try renderedPDFPages(documentID: documentID)
-        guard !pages.isEmpty else { throw MosaicRenderError.failedToEncodeImage }
-        try PDFSupport.writeImagePDF(pages: pages, to: url)
-        for idx in queue.indices where queue[idx].pdfPage?.documentID == documentID {
-            queue[idx].isExported = true
-        }
-        finishExport(done: "已导出 PDF（\(pages.count) 页）")
+        let count = try writePDF(documentID, to: url)
+        finishExport(done: "已导出 PDF（\(count) 页）")
     }
 
     /// How many files a batch export writes: one per edited image, one per PDF with an edited page.
     public var batchExportCount: Int {
         var docs = Set<UUID>()
         var images = 0
-        for item in queue where item.hasEdits {
-            if let doc = item.pdfPage?.documentID { docs.insert(doc) } else { images += 1 }
+        for index in queue.indices where includedInBatch(index) {
+            if let doc = queue[index].pdfPage?.documentID { docs.insert(doc) } else { images += 1 }
         }
         return images + docs.count
     }
 
     @discardableResult
     public func batchExportModified(to directoryURL: URL, format: ExportFormat = .png) throws -> Int {
+        guard canShareCurrentPage else { throw MosaicRenderError.failedToEncodeImage }
         syncCurrentQueueItem(resetExportedIfChanged: false)
-        let editedIndices = queue.indices.filter { queue[$0].hasEdits }
+        let editedIndices = queue.indices.filter(includedInBatch)
         guard !editedIndices.isEmpty else {
             showToast("暂无已编辑的图片")
             return 0
@@ -1249,29 +1290,13 @@ public final class MosaicDocumentState {
             // An edited PDF is written whole, as one PDF.
             if let page = item.pdfPage {
                 guard exportedDocs.insert(page.documentID).inserted else { continue }
-                let pages = try renderedPDFPages(documentID: page.documentID)
-                try PDFSupport.writeImagePDF(pages: pages, to: outputURL(for: item, ext: "pdf"))
-                for j in queue.indices where queue[j].pdfPage?.documentID == page.documentID {
-                    queue[j].isExported = true
-                }
+                try writePDF(page.documentID, to: outputURL(for: item, ext: "pdf"))
                 exportedCount += 1
                 continue
             }
 
-            let sourceCG: CGImage
-            if idx == currentIndex, let originalImage {
-                sourceCG = originalImage
-            } else {
-                sourceCG = MosaicRenderer.rotateImage(try Self.loadSourceImage(for: item), quarterTurns: item.rotationQuarterTurns)
-            }
-
-            guard let rendered = MosaicRenderer.renderFinalImage(
-                original: sourceCG,
-                strokes: item.strokes,
-                granularity: item.granularity,
-                style: item.effectStyle,
-                cropRect: item.cropRect
-            ), let encoded = MosaicRenderer.encodeImage(
+            let rendered = try renderedPage(at: idx)
+            guard let encoded = MosaicRenderer.encodeImage(
                 rendered,
                 format: format,
                 stripMetadata: stripExifOnExport,
@@ -1334,23 +1359,46 @@ public final class MosaicDocumentState {
         hasImage && !isCropping && busyMessage == nil
     }
 
-    /// Stops a long run (recognising the other pages of a PDF).
+    /// Also cancel the OCR worker between tiles. A late result must not
+    /// dismiss the progress indicator for a newly opened document.
+    private func stopDetection() {
+        detectionTask?.cancel()
+        detectionTask = nil
+        busyMessage = nil
+    }
+
     public func cancelBusyWork() {
-        cancelBusyRequested = true
+        guard detectionTask != nil else { return }
+        stopDetection()
+        showToast("已停止识别")
+    }
+
+    private func recognize(_ message: String, work: @escaping @MainActor () async throws -> Void) async {
+        busyMessage = message
+        let job = Task {
+            try Task.checkCancellation()
+            try await work()
+        }
+        detectionTask = job
+        let result = await withTaskCancellationHandler {
+            await job.result
+        } onCancel: { job.cancel() }
+        guard detectionTask == job else { return }
+        stopDetection()
+        if case .failure(let error) = result, !(error is CancellationError) {
+            errorMessage = error.localizedDescription
+        }
     }
 
     /// Reads the current image and shows what looks sensitive as boxes to confirm.
     public func startAutoDetect() async {
         guard canAutoDetect, suggestions == nil, let image = originalImage,
-              queue.indices.contains(currentIndex) else { return }
-        let itemID = queue[currentIndex].id
+              let itemID = currentItem?.id else { return }
         isComparingOriginal = false
-        busyMessage = "正在识别敏感信息…"
-        defer { busyMessage = nil }
-        do {
+        await recognize("正在识别敏感信息…") { [self] in
             let found = try await DetectionService.shared.detect(in: image)
-            guard queue.indices.contains(currentIndex), queue[currentIndex].id == itemID else { return }
-            // Only what is inside the crop.
+            try Task.checkCancellation()
+            guard currentItem?.id == itemID else { return }
             let visible = cropRect.isFull
                 ? CGRect(x: 0, y: 0, width: image.width, height: image.height)
                 : cropRect.pixelRect(width: image.width, height: image.height)
@@ -1361,8 +1409,6 @@ public final class MosaicDocumentState {
                 suggestions = SuggestionSession(itemID: itemID, list: list, off: [], wholeDocument: true)
                 maskRevision += 1
             }
-        } catch {
-            showToast("识别失败：\(error.localizedDescription)")
         }
     }
 
@@ -1399,55 +1445,50 @@ public final class MosaicDocumentState {
         suggestions = nil
         if !add.isEmpty {
             strokes.append(contentsOf: add)
-            redoStack.removeAll()
-            syncCurrentQueueItem()
+            commitMarks()
         }
         maskRevision += 1
 
-        let others = session.wholeDocument
-            ? currentDocumentIndices.filter { $0 != currentIndex }.map { queue[$0] }
-            : []
-        guard !others.isEmpty else {
+        let pages = session.wholeDocument ? currentDocumentIndices : []
+        guard pages.count > 1 else {
             if !add.isEmpty { showToast("已打码 \(add.count) 处，可撤销") }
             return
         }
 
         let skipped = Set(session.kinds.filter { k in session.list.allSatisfy { $0.kind != k || session.off.contains($0.id) } })
-        cancelBusyRequested = false
-        var pagesWithMasks = add.isEmpty ? 0 : 1
-        var total = add.count
-        var done = 0
-        for item in others {
-            if cancelBusyRequested { break }
-            done += 1
-            busyMessage = "正在识别其余页面 \(done)/\(others.count)…（Esc 停止）"
-            let found: [PrivacySuggestion]
-            let size: (Int, Int)
-            do {
-                let page = try await Task.detached(priority: .userInitiated) {
-                    try Self.loadSourceImage(for: item)
-                }.value
-                found = try await DetectionService.shared.detect(in: page)
-                size = (page.width, page.height)
-            } catch {
-                showToast("识别失败：\(error.localizedDescription)")
-                break
+        await recognize("正在识别其余页面…") { [self] in
+            var pagesWithMasks = add.isEmpty ? 0 : 1
+            var total = add.count
+            for (position, index) in pages.enumerated() where index != currentIndex {
+                try Task.checkCancellation()
+                let item = queue[index]
+                busyMessage = "正在识别第 \(position + 1)/\(pages.count) 页（Esc 停止）"
+                do {
+                    let page = try await Task.detached(priority: .userInitiated) {
+                        try Self.prepare(item).original
+                    }.value
+                    try Task.checkCancellation()
+                    let found = try await DetectionService.shared.detect(in: page)
+                    try Task.checkCancellation()
+                    guard queue.indices.contains(index), queue[index].id == item.id else { return }
+                    let masks = found.filter { !skipped.contains($0.kind) }.map {
+                        $0.stroke(imageWidth: page.width, imageHeight: page.height, style: style, granularity: gran, group: group)
+                    }
+                    guard !masks.isEmpty else { continue }
+                    queue[index].strokes += masks
+                    queue[index].redoStack.removeAll()
+                    queue[index].redoCrops.removeAll()
+                    queue[index].isExported = false
+                    pagesWithMasks += 1
+                    total += masks.count
+                } catch {
+                    try Task.checkCancellation()
+                    errorMessage = "第 \(position + 1) 页识别失败，已停止。请核对未处理的页面。"
+                    return
+                }
             }
-            guard let idx = queue.firstIndex(where: { $0.id == item.id }) else { continue }
-            let pageStrokes = found.filter { !skipped.contains($0.kind) }.map {
-                $0.stroke(imageWidth: size.0, imageHeight: size.1, style: style, granularity: gran, group: group)
-            }
-            guard !pageStrokes.isEmpty else { continue }
-            queue[idx].strokes += pageStrokes
-            queue[idx].redoStack.removeAll()
-            queue[idx].isExported = false
-            pagesWithMasks += 1
-            total += pageStrokes.count
+            showToast(total > 0 ? "已在 \(pagesWithMasks) 页打码 \(total) 处，请核对" : "其余页面未发现敏感信息")
         }
-        busyMessage = nil
-        let stopped = cancelBusyRequested ? "已停止（识别了 \(done)/\(others.count) 页），" : ""
-        cancelBusyRequested = false
-        showToast(total > 0 ? "\(stopped)在 \(pagesWithMasks) 页中打码 \(total) 处，请核对" : "\(stopped)其余页面未发现敏感信息")
     }
 
     public func showToast(_ message: String) {

@@ -377,6 +377,14 @@ public struct MosaicStroke: Equatable, Sendable {
 }
 
 public struct MosaicQueueItem: Identifiable, Sendable {
+    /// Place each crop between the corresponding strokes without retaining any image buffers.
+    struct CropStep: Sendable {
+        let count: Int
+        let rect: NormalizedCropRect
+        let turns: Int
+    }
+    var crops: [CropStep] = []
+    var redoCrops: [CropStep] = []
     public let id: UUID
     public let sourceURL: URL?
     public var fileName: String

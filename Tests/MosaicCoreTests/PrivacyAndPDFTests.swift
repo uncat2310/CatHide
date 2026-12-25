@@ -21,12 +21,38 @@ final class SensitiveRulesTests: XCTestCase {
         SensitiveRules.matchLine(line(text)).map { ($0.kind, $0.text) }
     }
 
+    func testUnavailableOrTruncatedGlyphsAndUTF16Offsets() {
+        let box = CGRect(x: 55, y: 30, width: 9, height: 18)
+        let missing = RecognizedTextLine(text: "电话：13912345678", glyphs: [box])
+        XCTAssertTrue(SensitiveRules.matchLine(missing).isEmpty)
+        XCTAssertNil(SensitiveRules.union([box], 5, 11))
+        XCTAssertNil(SensitiveRules.union([box], 0, -1))
+        XCTAssertNil(SensitiveRules.union([box], 1, 0))
+        XCTAssertEqual(SensitiveRules.union([box, nil], -4, 6), box)
+        let incomplete = RecognizedTextLine(text: "：  李四", glyphs: [box])
+        let heading = line("姓名", y: 30)
+        XCTAssertTrue(SensitiveRules.matchAcrossLines([heading, incomplete]).isEmpty)
+        XCTAssertEqual(SensitiveRules.matchAcrossLines([heading, line("：  李四", y: 30, x: 55)]).first?.rect.minX, 85)
+        let label = "📱 电话："
+        let detected = SensitiveRules.matchLine(line(label + "13912345678"))
+        XCTAssertEqual(detected.first(where: { $0.kind == .phone })?.rect.minX, CGFloat(label.utf16.count * 10))
+    }
+
     func testPhonesEmailsAndIDs() {
         XCTAssertTrue(kinds("电话：13912345678").contains { $0 == (.phone, "13912345678") })
         XCTAssertTrue(kinds("Call +65 9123 4567 now").contains { $0.0 == .phone })
         XCTAssertTrue(kinds("邮箱 demo.user@example.com").contains { $0 == (.email, "demo.user@example.com") })
         XCTAssertTrue(kinds("身份证号 110101199003071234").contains { $0.0 == .id })
         XCTAssertTrue(kinds("NRIC S1234567D").contains { $0.0 == .id })
+    }
+
+    func testAdjacentPhonesCanBeToggledSeparatelyWhileOrdersStayCovered() {
+        let digits = "13800138000 13912345678"
+        let hits = SensitiveRules.matchLine(line("📱 " + digits))
+        XCTAssertEqual(hits.map(\.kind), [.phone, .phone])
+        XCTAssertEqual(hits.map(\.text), ["13800138000", "13912345678"])
+        XCTAssertEqual(hits.map(\.rect.minX), [30, 150])
+        XCTAssertEqual(kinds("订单号：" + digits).map { $0.1 }, [digits])
     }
 
     func testCardsNeedLuhn() {
@@ -59,6 +85,24 @@ final class SensitiveRulesTests: XCTestCase {
         let header = line("姓名", y: 0, x: 0)
         let rows = [line("张三", y: 30), line("王小明", y: 60)]
         XCTAssertEqual(Set(SensitiveRules.matchAcrossLines([header] + rows).map(\.text)), ["张三", "王小明"])
+    }
+
+    func testFormMatchingAndMaskOverlapAcrossBandEdges() {
+        var lines: [RecognizedTextLine] = []
+        var hits: [SensitiveFinding] = []
+        for i in 0..<80 {
+            let y = CGFloat(i * 80 - 12)
+            lines += [line("姓名", y: y), line("李四", y: y + 4, x: 100), line("张三", y: y + 2, x: 160)]
+            let r = CGRect(x: 3, y: y, width: 100, height: 20)
+            hits.append(SensitiveFinding(kind: .phone, text: "keep", rect: r))
+            hits.append(SensitiveFinding(kind: .phone, text: "duplicate", rect: r.offsetBy(dx: 0, dy: 5)))
+        }
+        let names = SensitiveRules.matchAcrossLines(lines.reversed())
+        XCTAssertEqual(names.count, 80)
+        XCTAssertTrue(names.allSatisfy { $0.text == "李四" })
+        let masks = SensitiveRules.dedupe(hits)
+        XCTAssertEqual(masks.count, 80)
+        XCTAssertTrue(masks.allSatisfy { $0.text == "keep" })
     }
 
     func testDedupeDropsInnerBoxes() {
@@ -184,6 +228,52 @@ final class PDFSupportTests: XCTestCase {
     }
 
     @MainActor
+    func testInterruptedDetectionNeverClaimsUncheckedPagesAreSafe() async throws {
+        let url = dir.appendingPathComponent("three.pdf")
+        Self.writeTextPDF(to: url, pages: 3)
+        let state = MosaicDocumentState()
+        state.loadImages(from: [url])
+        let item = try XCTUnwrap(state.currentItem)
+        let box = PrivacySuggestion(id: 1, kind: .phone, text: "13912345678", rect: CGRect(x: 60, y: 60, width: 300, height: 40))
+        let session = MosaicDocumentState.SuggestionSession(itemID: item.id, list: [box], off: [], wholeDocument: true)
+        state.suggestions = session
+        let run = Task { await state.applySuggestions() }
+        for _ in 0..<200 where state.busyMessage == nil { await Task.yield() }
+        XCTAssertNotNil(state.busyMessage)
+        state.cancelBusyWork()
+        await run.value
+        XCTAssertNil(state.busyMessage)
+        XCTAssertNil(state.errorMessage)
+        XCTAssertEqual(state.toastMessage, "已停止识别")
+        XCTAssertEqual(state.queue.map(\.strokes.count), [1, 0, 0])
+        state.undo()
+        state.suggestions = session
+        PDFDocumentStore.shared.remove(try XCTUnwrap(item.pdfPage?.documentID))
+        await state.applySuggestions()
+        XCTAssertTrue(state.errorMessage?.contains("第 2 页识别失败") == true)
+        XCTAssertNil(state.busyMessage)
+        XCTAssertEqual(state.queue.map(\.strokes.count), [1, 0, 0])
+        XCTAssertFalse(state.toastMessage?.contains("未发现") == true)
+    }
+
+    @MainActor
+    func testSwitchingDocumentDiscardsPendingDetections() async throws {
+        let url = dir.appendingPathComponent("detect.pdf")
+        Self.writeTextPDF(to: url, pages: 2)
+        let state = MosaicDocumentState()
+        state.loadImages(from: [url])
+        let run = Task { await state.startAutoDetect() }
+        for _ in 0..<200 where state.busyMessage == nil { await Task.yield() }
+        XCTAssertNotNil(state.busyMessage)
+        state.selectNextPage()
+        XCTAssertNil(state.busyMessage)
+        await run.value
+        XCTAssertNil(state.suggestions)
+        XCTAssertNil(state.errorMessage)
+        XCTAssertEqual(state.pageNumber?.current, 2)
+    }
+
+    @MainActor
     func testOpenRenderDetectAndExport() async throws {
         let url = dir.appendingPathComponent("测试.pdf")
         Self.writeTextPDF(to: url, pages: 3)
@@ -271,6 +361,42 @@ final class PDFSupportTests: XCTestCase {
     }
 
     @MainActor
+    func testUnreadableDocumentDoesNotHideAnotherImportOrLoseItsWarning() throws {
+        let broken = dir.appendingPathComponent("broken.pdf")
+        try Data("invalid".utf8).write(to: broken)
+        let ok = dir.appendingPathComponent("good.pdf")
+        Self.writeTextPDF(to: ok, pages: 2)
+        let state = MosaicDocumentState()
+        defer { state.closeAllImages() }
+        state.loadImages(from: [broken, ok])
+        XCTAssertEqual(state.fileName, "good.pdf")
+        XCTAssertEqual(state.queue.count, 2)
+        XCTAssertTrue(state.errorMessage?.contains("broken.pdf") == true)
+        state.selectNext()
+        XCTAssertEqual(state.currentIndex, 1)
+        XCTAssertNil(state.errorMessage)
+    }
+
+    @MainActor
+    func testInterruptedPDFExportPreservesDestinationAndCleansTemporaryPageData() throws {
+        let url = dir.appendingPathComponent("keep.pdf")
+        Self.writeTextPDF(to: url, pages: 2)
+        let expected = try Data(contentsOf: url)
+        let image = try XCTUnwrap(MosaicRenderer.makeMaskContext(width: 60, height: 100)?.makeImage())
+        var requested = [Int]()
+        XCTAssertThrowsError(try PDFSupport.writeImagePDF(count: 5, to: url) { index in
+            requested.append(index)
+            if index == 2 { throw MosaicRenderError.invalidImageFile }
+            return (image, CGSize(width: 60, height: 100))
+        })
+        XCTAssertEqual(requested, [0, 1, 2])
+        XCTAssertEqual(try Data(contentsOf: url), expected)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["keep.pdf"])
+        XCTAssertThrowsError(try PDFSupport.writeImagePDF(pages: [], to: url))
+        XCTAssertEqual(try Data(contentsOf: url), expected)
+    }
+
+    @MainActor
     func testBatchExportWritesOnePDFPerDocument() throws {
         let a = dir.appendingPathComponent("a.pdf")
         Self.writeTextPDF(to: a, pages: 2)
@@ -284,6 +410,54 @@ final class PDFSupportTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(atPath: outDir.path)
         XCTAssertEqual(files, ["a_cathide.pdf"])
         XCTAssertEqual(PDFDocument(url: outDir.appendingPathComponent("a_cathide.pdf"))?.pageCount, 2)
+    }
+
+    @MainActor
+    func testPDFReviewBlocksEveryExportAndCompletedTranslationIsBakedOnce() throws {
+        let src = dir.appendingPathComponent("proof.pdf")
+        let out = dir.appendingPathComponent("single.pdf")
+        Self.writeTextPDF(to: src, pages: 2)
+        let state = MosaicDocumentState()
+        state.loadImages(from: [src])
+        let original = try XCTUnwrap(state.originalImage)
+        let current = try XCTUnwrap(state.currentItem)
+        let mask = PrivacySuggestion(id: 1, kind: .email, text: "qa@example.com", rect: CGRect(x: 14, y: 18, width: 86, height: 10))
+        state.suggestions = .init(itemID: current.id, list: [mask], off: [], wholeDocument: true)
+        XCTAssertNil(state.renderFinalImage())
+        XCTAssertThrowsError(try state.exportImage(to: out))
+        XCTAssertThrowsError(try state.batchExportModified(to: dir))
+        state.cancelSuggestions()
+        let id = state.beginTranslationPreview()
+        state.updateTranslationDraft(original, id: id)
+        XCTAssertThrowsError(try state.exportImage(to: out))
+        XCTAssertThrowsError(try state.batchExportModified(to: dir))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: out.path))
+
+        // A distinct colour lets us check which page was actually encoded.
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: original.width, height: original.height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        ctx.setFillColor(red: 0, green: 0.9, blue: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: original.width, height: original.height))
+        state.updateTranslationPreview(try XCTUnwrap(ctx.makeImage()), id: id)
+        XCTAssertEqual(state.batchExportCount, 1)
+        XCTAssertEqual(try state.batchExportModified(to: dir), 1)
+        try state.exportImage(to: out)
+        for url in [out, dir.appendingPathComponent("proof_cathide.pdf")] {
+            let doc = try XCTUnwrap(PDFDocument(url: url))
+            XCTAssertEqual(doc.pageCount, 2)
+            XCTAssertEqual(doc.page(at: 0)?.bounds(for: .mediaBox).size, CGSize(width: 595, height: 842))
+            XCTAssertEqual(doc.page(at: 1)?.bounds(for: .mediaBox).size, CGSize(width: 842, height: 595))
+            let store = PDFDocumentStore.shared
+            let documentID = store.register(doc)
+            defer { store.remove(documentID) }
+            for index in 0..<2 {
+                let page = try XCTUnwrap(store.renderPage(documentID: documentID, index: index))
+                let bitmap = NSBitmapImageRep(cgImage: page)
+                let color = try XCTUnwrap(bitmap.colorAt(x: page.width / 2, y: page.height / 2)?.usingColorSpace(.sRGB))
+                XCTAssertGreaterThan(color.greenComponent, 0.7)
+                XCTAssertEqual(color.redComponent, index == 0 ? 0 : 1, accuracy: 0.12)
+            }
+        }
     }
 
     @MainActor

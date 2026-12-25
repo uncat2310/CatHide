@@ -239,3 +239,18 @@ extension View {
         floatingGlass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
+
+/// Shared backing for the capture toolbar and its tool options.
+struct CaptureStripGlass: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.controlActiveState, .active)
+            .background {
+                Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency ? 1 : 0.34))
+            }
+            .floatingGlassCapsule()
+            .fixedSize()
+    }
+}

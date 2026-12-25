@@ -228,11 +228,11 @@ final class ScrollCapture: ObservableObject {
                 guard output.append(last, rows: from..<h), let image = output.finish() else {
                     throw ScreenCaptureError.failed("长图过大")
                 }
-                showTool(
+                capturePreview(
                     "长截图",
                     content: LongEditor(
                         image: image, scale: region.screen.backingScaleFactor, warning: warning,
-                        columns: cropVotes >= 2 ? movingColumns : nil))
+                        columns: cropVotes >= 2 ? movingColumns : nil)).present()
             } catch {
                 panel?.orderOut(nil)
                 if !openingSettings { NSApp.presentError(error) }

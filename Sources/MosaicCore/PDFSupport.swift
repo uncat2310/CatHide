@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import PDFKit
+import os
 import UniformTypeIdentifiers
 
 public enum PDFOpenError: LocalizedError {
@@ -52,6 +53,7 @@ public final class PDFDocumentStore: @unchecked Sendable {
 
     /// Pixel size a page renders at. Export uses the same size, so strokes line up.
     public static func pixelSize(forPageSize size: CGSize) -> (width: Int, height: Int) {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return (0, 0) }
         let longest = max(1, max(size.width, size.height))
         let scale = min(renderDPI / 72, maxRenderPixels / longest)
         return (max(1, Int((size.width * scale).rounded())), max(1, Int((size.height * scale).rounded())))
@@ -62,6 +64,7 @@ public final class PDFDocumentStore: @unchecked Sendable {
         lock.withLock {
             guard let doc = documents[documentID], let page = doc.page(at: index) else { return nil }
             let size = Self.displaySize(of: page)
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
             let (pw, ph) = Self.pixelSize(forPageSize: size)
             guard let ctx = CGContext(
                 data: nil,
@@ -70,7 +73,7 @@ public final class PDFDocumentStore: @unchecked Sendable {
                 bitsPerComponent: 8,
                 bytesPerRow: 0,
                 space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
             ) else { return nil }
             ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
             ctx.fill(CGRect(x: 0, y: 0, width: pw, height: ph))
@@ -120,8 +123,16 @@ public enum PDFSupport {
         }
         guard doc.pageCount > 0 else { throw PDFOpenError.empty(name) }
         let id = PDFDocumentStore.shared.register(doc)
-        return (0..<doc.pageCount).compactMap { index in
-            guard let page = doc.page(at: index) else { return nil }
+        return try (0..<doc.pageCount).map { index in
+            guard let page = doc.page(at: index) else {
+                PDFDocumentStore.shared.remove(id)
+                throw PDFOpenError.unreadable(name)
+            }
+            let size = PDFDocumentStore.displaySize(of: page)
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+                PDFDocumentStore.shared.remove(id)
+                throw PDFOpenError.unreadable(name)
+            }
             return MosaicQueueItem(
                 sourceURL: url,
                 fileName: name,
@@ -132,7 +143,7 @@ public enum PDFSupport {
                     url: url,
                     pageIndex: index,
                     pageCount: doc.pageCount,
-                    pageSize: PDFDocumentStore.displaySize(of: page)
+                    pageSize: size
                 )
             )
         }
@@ -141,24 +152,45 @@ public enum PDFSupport {
     /// Writes pages that are only pictures, each at its original size in points. Nothing of the
     /// original text survives, so masked words cannot be selected or searched for.
     public static func writeImagePDF(pages: [(image: CGImage, size: CGSize)], to url: URL, jpegQuality: CGFloat = 0.9) throws {
-        let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(UUID().uuidString).pdf")
-        var firstBox = CGRect(origin: .zero, size: pages.first?.size ?? CGSize(width: 595, height: 842))
-        let info: [CFString: Any] = [kCGPDFContextCreator: "猫猫藏藏 CatHide"]
-        guard let ctx = CGContext(temp as CFURL, mediaBox: &firstBox, info as CFDictionary) else {
-            throw MosaicRenderError.failedToEncodeImage
-        }
-        for page in pages {
-            var box = CGRect(origin: .zero, size: page.size)
-            ctx.beginPage(mediaBox: &box)
-            // JPEG data is embedded as is (DCT), which keeps scans and photos small.
-            let embedded = jpegImage(page.image, quality: jpegQuality) ?? page.image
-            ctx.interpolationQuality = .high
-            ctx.draw(embedded, in: box)
-            ctx.endPage()
-        }
-        ctx.closePDF()
+        try writeImagePDF(count: pages.count, to: url, jpegQuality: jpegQuality) { pages[$0] }
+    }
+
+    /// Bound decoded memory to two pages. A bad page must leave the old file intact.
+    static func writeImagePDF(count: Int, to url: URL, jpegQuality: CGFloat = 0.9,
+                              pageAt: (Int) throws -> (image: CGImage, size: CGSize)) throws {
+        guard count > 0 else { throw MosaicRenderError.failedToEncodeImage }
         let fm = FileManager.default
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).pdf")
+        defer { try? fm.removeItem(at: temp) }
+        let info: [CFString: Any] = [kCGPDFContextCreator: "猫猫藏藏 CatHide"]
+        do {
+            guard let ctx = CGContext(temp as CFURL, mediaBox: nil, info as CFDictionary) else {
+                throw MosaicRenderError.failedToEncodeImage
+            }
+            defer { ctx.closePDF() }
+            for start in stride(from: 0, to: count, by: 2) {
+                try autoreleasepool {
+                    let batch = try (start..<min(start + 2, count)).map(pageAt)
+                    let encoded = OSAllocatedUnfairLock(initialState: batch.map(\.image))
+                    DispatchQueue.concurrentPerform(iterations: batch.count) { i in
+                        autoreleasepool {
+                            if let jpeg = jpegImage(batch[i].image, quality: jpegQuality) {
+                                encoded.withLock { $0[i] = jpeg }
+                            }
+                        }
+                    }
+                    for (i, image) in encoded.withLock({ $0 }).enumerated() {
+                        var box = CGRect(origin: .zero, size: batch[i].size)
+                        guard !box.isEmpty, !box.isInfinite else { throw MosaicRenderError.failedToEncodeImage }
+                        ctx.beginPage(mediaBox: &box)
+                        ctx.interpolationQuality = .high
+                        ctx.draw(image, in: box)
+                        ctx.endPage()
+                    }
+                }
+            }
+        }
+        guard CGPDFDocument(temp as CFURL)?.numberOfPages == count else { throw MosaicRenderError.failedToEncodeImage }
         if fm.fileExists(atPath: url.path) {
             _ = try fm.replaceItemAt(url, withItemAt: temp)
         } else {
