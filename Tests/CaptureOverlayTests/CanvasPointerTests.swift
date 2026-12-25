@@ -1,5 +1,6 @@
 import AppKit
 import MosaicCore
+import SwiftUI
 import XCTest
 @testable import CatHide
 
@@ -11,6 +12,66 @@ private final class PointerWindow: NSWindow {
 }
 
 final class CanvasPointerTests: XCTestCase {
+    @MainActor
+    func testCapturePreviewCanTakeKeysWithoutActivatingTheApp() {
+        _ = NSApplication.shared
+        let preview = capturePreview("长截图", content: EmptyView())
+        XCTAssertTrue(preview.canBecomeKey)
+        XCTAssertTrue(preview.styleMask.contains(.nonactivatingPanel))
+        XCTAssertFalse(preview.becomesKeyOnlyIfNeeded)
+        XCTAssertTrue(preview.styleMask.contains([.resizable, .closable, .miniaturizable]))
+        XCTAssertEqual(preview.level, .normal)
+    }
+
+    @MainActor
+    func testInterruptionDropsOnlyTheLiveGestureOnEveryTool() throws {
+        _ = NSApplication.shared
+        let window = PointerWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+                                   styleMask: .titled, backing: .buffered, defer: false)
+        let state = MosaicDocumentState()
+        let view = CanvasInteractiveView(state: state)
+        window.contentView = view
+        let image = try XCTUnwrap(MosaicRenderer.makeMaskContext(width: 920, height: 760)?.makeImage())
+        state.openCapturedImage(image, fileName: "one.png")
+        let cursor = NSCursor.current
+        defer { cursor.set() }
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            let point = CGPoint(x: type == .leftMouseDown ? 350 : 590, y: type == .leftMouseDown ? 280 : 400)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+            isARepeat: false, keyCode: 53))
+        for tool in [MosaicTool.pen, .arrow, .mosaic, .rectangle, .eraser] {
+            state.tool = tool
+            view.syncStateIfNeeded()
+            let before = state.strokes.count
+            for action in 0..<3 {
+                view.mouseDown(with: try event(.leftMouseDown))
+                view.mouseDragged(with: try event(.leftMouseDragged))
+                if action == 0 { view.keyDown(with: escape) }
+                if action == 1 { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window) }
+                view.mouseUp(with: try event(.leftMouseUp))
+                XCTAssertEqual(state.strokes.count, before + (action == 2 ? 1 : 0), "\(tool), \(action)")
+            }
+        }
+        state.tool = .rectangle
+        view.syncStateIfNeeded()
+        let drawn = try XCTUnwrap(state.strokes.first { $0.tool == .rectangle }?.rect)
+        let count = state.strokes.count
+        view.mouseDown(with: try event(.leftMouseDown))
+        view.mouseUp(with: try event(.leftMouseUp))
+        XCTAssertEqual(state.strokes.count, count + 1)
+        XCTAssertEqual(state.strokes.last?.rect, drawn)
+        state.tool = .pen
+        view.syncStateIfNeeded()
+        view.mouseDown(with: try event(.leftMouseDown))
+        state.openCapturedImage(image, fileName: "same pixels, different item.png")
+        view.mouseUp(with: try event(.leftMouseUp))
+        XCTAssertTrue(state.strokes.isEmpty)
+    }
+
     @MainActor
     func testTitlebarAndBottomControlsDontDrawOverZoomedImage() throws {
         _ = NSApplication.shared

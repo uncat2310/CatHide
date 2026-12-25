@@ -234,31 +234,25 @@ public enum CropDragHandle: Equatable, Sendable {
 }
 
 public extension CanvasNavigationMath {
+    internal static func rotation(_ turns: Int, width: CGFloat, height: CGFloat) -> CGAffineTransform {
+        switch (turns % 4 + 4) % 4 {
+        case 1: CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: width)
+        case 2: CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: width, ty: height)
+        case 3: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: height, ty: 0)
+        default: .identity
+        }
+    }
+
     static func rotatePointClockwise(
-        _ point: CGPoint,
-        originalWidth: CGFloat,
-        originalHeight: CGFloat
+        _ point: CGPoint, originalWidth: CGFloat, originalHeight: CGFloat
     ) -> CGPoint {
-        _ = originalHeight
-        return CGPoint(x: point.y, y: originalWidth - point.x)
+        point.applying(rotation(1, width: originalWidth, height: originalHeight))
     }
 
     static func rotateRectClockwise(
-        _ rect: CGRect,
-        originalWidth: CGFloat,
-        originalHeight: CGFloat
+        _ rect: CGRect, originalWidth: CGFloat, originalHeight: CGFloat
     ) -> CGRect {
-        let corners = [
-            rotatePointClockwise(CGPoint(x: rect.minX, y: rect.minY), originalWidth: originalWidth, originalHeight: originalHeight),
-            rotatePointClockwise(CGPoint(x: rect.maxX, y: rect.minY), originalWidth: originalWidth, originalHeight: originalHeight),
-            rotatePointClockwise(CGPoint(x: rect.minX, y: rect.maxY), originalWidth: originalWidth, originalHeight: originalHeight),
-            rotatePointClockwise(CGPoint(x: rect.maxX, y: rect.maxY), originalWidth: originalWidth, originalHeight: originalHeight)
-        ]
-        let minX = corners.map(\.x).min() ?? 0
-        let maxX = corners.map(\.x).max() ?? 0
-        let minY = corners.map(\.y).min() ?? 0
-        let maxY = corners.map(\.y).max() ?? 0
-        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        rect.applying(rotation(1, width: originalWidth, height: originalHeight))
     }
 
     static func rotateNormalizedCropClockwise(_ crop: NormalizedCropRect) -> NormalizedCropRect {

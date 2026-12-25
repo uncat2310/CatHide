@@ -110,7 +110,7 @@ final class ScreenshotController {
         switch action {
         case .spanning:
             previousApp = nil
-            showTool("跨屏截图",content:SpanningPreview(image:image,scale:scale))
+            capturePreview("跨屏截图", content: SpanningPreview(image: image, scale: scale)).present()
         case .feature(let feature, let region):
             returnFocus()
             switch feature {

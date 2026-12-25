@@ -18,21 +18,21 @@ public final class ImageTiles {
         self.image = original
         self.style = style
         self.strength = granularity
-        let firstMask = strokes.firstIndex { !$0.isAnnotation && $0.tool != .eraser } ?? strokes.endIndex
-        self.strokes = strokes[firstMask...].filter { !$0.isAnnotation }.map { (Self.bounds($0), $0) }
-        let erased = StrokeErasures(strokes)
-        self.ink = strokes.enumerated().compactMap { i, stroke in
-            stroke.isAnnotation ? (Self.bounds(stroke), stroke, erased[i]) : nil
+        let bounds = strokes.map(\.paintBounds)
+        let erased = StrokeErasures(strokes, bounds: bounds)
+        var masks: [(CGRect, MosaicStroke)] = []
+        var annotations: [(CGRect, MosaicStroke, CGPath?)] = []
+        for (i, stroke) in strokes.enumerated() {
+            if stroke.isAnnotation {
+                annotations.append((bounds[i], stroke, erased[i]))
+            } else if stroke.tool != .eraser || !masks.isEmpty {
+                masks.append((bounds[i], stroke))
+            }
         }
+        self.strokes = masks
+        self.ink = annotations
         cache.totalCostLimit = 32 << 20
         cache.countLimit = 48
-    }
-
-    private static func bounds(_ stroke: MosaicStroke) -> CGRect {
-        if let rect = stroke.rect { return rect.insetBy(dx: -1, dy: -1) }
-        let r = stroke.points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-        let pad = (stroke.tool == .arrow ? max(6, stroke.diameter * 2.5) : stroke.diameter / 2) + 2
-        return r.insetBy(dx: -pad, dy: -pad)
     }
 
     private static func crop(_ source: CGImage, rect: CGRect) -> CGImage? {
@@ -50,8 +50,7 @@ public final class ImageTiles {
         // boundary. Align the mosaic lattice with the original page origin.
         switch spec.style {
         case .solid:
-            image = MosaicRenderer.makeSolidImage(width: Int(rect.width), height: Int(rect.height),
-                                                  granularity: spec.granularity)
+            image = MosaicRenderer.makeSolidImage(width: 1, height: 1, granularity: spec.granularity)
         case .blur, .mosaic:
             let size = spec.style == .blur
                 ? spec.granularity.blurRadius(forPixelDimensions: source.width, height: source.height)
@@ -74,8 +73,11 @@ public final class ImageTiles {
         let key = "\(Int(rect.minX)),\(Int(rect.minY))"
         if active == nil, let hit = cache.object(forKey: key as NSString) { return hit }
         guard let original = Self.crop(image, rect: rect) else { return nil }
-        var local = strokes.compactMap { $0.bounds.intersects(rect) ? $0.stroke : nil }
-        if let active { local.append(active) }
+        var local: [MosaicStroke] = []
+        for entry in strokes where entry.bounds.intersects(rect) {
+            if entry.stroke.tool != .eraser || !local.isEmpty { local.append(entry.stroke) }
+        }
+        if let active, active.tool != .eraser || !local.isEmpty { local.append(active) }
         if local.isEmpty { return original }
         guard let ctx = MosaicRenderer.makeSurfaceContext(drawing: original) else { return nil }
         let complete = MosaicRenderer.renderStrokes(
@@ -126,7 +128,7 @@ public final class ImageTiles {
             return true
         }
         let side = Self.side
-        let activeBounds = active?.isAnnotation == false ? active.map(Self.bounds) ?? .null : .null
+        let activeBounds = active?.isAnnotation == false ? active?.paintBounds ?? .null : .null
         let x0 = Int(source.minX) / side * side, y0 = Int(source.minY) / side * side
         for y in stride(from: y0, to: Int(source.maxY), by: side) {
             for x in stride(from: x0, to: Int(source.maxX), by: side) {

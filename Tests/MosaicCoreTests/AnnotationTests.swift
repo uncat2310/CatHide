@@ -89,6 +89,41 @@ final class AnnotationTests: XCTestCase {
         XCTAssertFalse(applied.apply(wipe, to: strokes[..<2], includeMosaic: true))
     }
 
+    func testRectangularOverlayAndNonzeroSliceKeepOriginalIndices() throws {
+        let rect = CGRect(x: 51.75, y: 508.5, width: 60.25, height: 25)
+        let before = MosaicStroke(tool: .mosaic, rect: rect)
+        let wipe = MosaicStroke(tool: .eraser, diameter: 6, points: [.init(x: 66, y: 512.5)])
+        let marks = [before, before, wipe, before]
+        var overlay = StrokeErasures()
+        XCTAssertTrue(overlay.apply(wipe, to: marks[1..<2], includeMosaic: true))
+        XCTAssertNil(overlay[0])
+        XCTAssertFalse(try XCTUnwrap(overlay[1]).contains(wipe.points[0]))
+        XCTAssertTrue(try XCTUnwrap(overlay[1]).contains(CGPoint(x: 96, y: 512)))
+        let replay = StrokeErasures(marks, includeMosaic: true)
+        XCTAssertEqual(replay[1], overlay[1])
+        XCTAssertNil(replay[3])
+        XCTAssertTrue(StrokeErasures(marks).isEmpty)
+    }
+
+    func testCachedBoundsContainInkAndMatchSequentialErasing() {
+        var marks: [MosaicStroke] = []
+        var incremental = StrokeErasures()
+        for i in 0..<72 {
+            let y = CGFloat(i * 507 % 1533) + 0.25
+            let points = [CGPoint(x: 25.25, y: y), CGPoint(x: 155.5, y: y + 200), CGPoint(x: 300, y: y - 20)]
+            let mark = MosaicStroke(tool: i.isMultiple(of: 2) ? .arrow : .pen, diameter: CGFloat(i % 8 + 1), points: points)
+            XCTAssertTrue(mark.paintBounds.contains(StrokeErasures.outline(mark).boundingBoxOfPath))
+            marks.append(mark)
+            if i.isMultiple(of: 3) {
+                let wipe = MosaicStroke(tool: .eraser, diameter: 10, points: [points[0]])
+                incremental.apply(wipe, to: marks[...])
+                marks.append(wipe)
+            }
+        }
+        let replay = StrokeErasures(marks)
+        for i in marks.indices { XCTAssertEqual(replay[i], incremental[i], "mark \(i)") }
+    }
+
     func testErasingInsideOrAcrossADotAndRetracingTheSamePath() throws {
         let center = CGPoint(x: 124, y: 156)
         let dot = MosaicStroke(tool: .pen, diameter: 24, points: [center])

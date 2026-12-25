@@ -44,7 +44,7 @@ public struct RecognizedTextLine: Sendable {
     }
 
     public var rect: CGRect {
-        glyphs.compactMap { $0 }.reduce(CGRect.null) { $0.union($1) }
+        SensitiveRules.union(glyphs, 0, glyphs.count) ?? .null
     }
 }
 
@@ -289,13 +289,16 @@ public enum SensitiveRules {
 
     /// Periods such as 200609-201208 or 20180801 - 20220630 (school and work history).
     private static let dateRange = Regex("^(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:\\d{2})?\\s*[-–~至]\\s*(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:\\d{2})?$")
+    private static let phoneList = Regex("^1[3-9][0-9]{9}(?: 1[3-9][0-9]{9})+$")
     private static let datePrefix = Regex("^(?:19|20)\\d{2}[-/.]\\d{1,2}[-/.]\\d{1,2}")
 
     static func union(_ glyphs: [CGRect?], _ from: Int, _ to: Int) -> CGRect? {
+        // OCR engines can omit trailing boxes. Never form a reversed range
+        // when a UTF-16 match starts beyond the last available glyph.
+        let start = max(0, from), end = min(glyphs.count, to)
+        guard start < end else { return nil }
         var r = CGRect.null
-        for i in max(0, from)..<min(glyphs.count, max(from, to)) {
-            if let g = glyphs[i] { r = r.union(g) }
-        }
+        for case let g? in glyphs[start..<end] { r = r.union(g) }
         return r.isNull || r.width <= 0 ? nil : r
     }
 
@@ -323,6 +326,19 @@ public enum SensitiveRules {
                 guard end <= taken.count, !taken[start..<end].contains(true) else { continue }
                 guard let rect = union(line.glyphs, start, end) else { continue }
                 for k in start..<end { taken[k] = true }
+                // A list of complete phone numbers can be edited individually. Keep one
+                // covering box for labelled IDs or when the OCR geometry is incomplete.
+                if rule.kind == .number, rule.group == 0, end - start >= 23, phoneList.test(part),
+                   end <= line.glyphs.count {
+                    let phones = stride(from: start, to: end, by: 12).compactMap { i -> SensitiveFinding? in
+                        guard let box = union(line.glyphs, i, i + 11) else { return nil }
+                        return SensitiveFinding(kind: .phone, text: ns.substring(with: NSRange(location: i, length: 11)), rect: box)
+                    }
+                    if phones.count == (end - start + 1) / 12 {
+                        out += phones
+                        continue
+                    }
+                }
                 out.append(SensitiveFinding(kind: rule.kind, text: part.trimmingCharacters(in: .whitespaces), rect: rect))
             }
         }
@@ -336,6 +352,8 @@ public enum SensitiveRules {
     /// lines: "姓名" with the name to its right on the same row, or a 姓名 column header with names
     /// below it.
     public static func matchAcrossLines(_ lines: [RecognizedTextLine]) -> [SensitiveFinding] {
+        let labels = lines.filter { loneLabel.test($0.text.components(separatedBy: .whitespaces).joined()) }
+        guard !labels.isEmpty else { return [] }
         let boxes = lines.map { (r: $0.rect, line: $0) }.filter { !$0.r.isNull }
         var out: [SensitiveFinding] = []
 
@@ -352,24 +370,28 @@ public enum SensitiveRules {
             return true
         }
 
-        for label in boxes {
-            let compact = label.line.text.components(separatedBy: .whitespaces).joined()
-            guard loneLabel.test(compact) else { continue }
-            let h = label.r.height
-            let cy = label.r.midY
-            // The cell to the right on the same row.
-            let right = boxes
-                .filter { $0.r != label.r && $0.r.minX > label.r.maxX - 2 && abs($0.r.midY - cy) < h * 0.6 }
-                .min { $0.r.minX < $1.r.minX }
-            if let right, right.r.minX - label.r.maxX < h * 12, take(right) { continue }
-            // A column header: names below it, one per row, until the column ends.
-            var y = label.r.maxY
+        var rows = RowBands(boxes, heights: 4) { $0.r }
+        for i in boxes.indices { rows.add(i, boxes[i].r) }
+        for line in labels {
+            let label = line.rect
+            guard !label.isNull else { continue }
+            let h = label.height
+            let cy = label.midY
+            // The closest cell to the right, or up to 40 names below a column header.
+            let right = rows.best(near: cy) { i in
+                let r = boxes[i].r
+                return r != label && r.minX > label.maxX - 2 && abs(r.midY - cy) < h * 0.6 ? r.minX : nil
+            }
+            if let i = right, boxes[i].r.minX - label.maxX < h * 12, take(boxes[i]) { continue }
+            var y = label.maxY
             for _ in 0..<40 {
-                guard let below = boxes
-                    .filter({ $0.r.minY >= y - 2 && $0.r.minY - y < h * 3 && $0.r.minX < label.r.maxX + h && $0.r.maxX > label.r.minX - h })
-                    .min(by: { $0.r.minY < $1.r.minY }) else { break }
-                _ = take(below)
-                y = below.r.maxY
+                guard let i = rows.best(near: y, score: { i in
+                    let r = boxes[i].r
+                    return r.minY >= y - 2 && r.minY - y < h * 3 && r.minX < label.maxX + h && r.maxX > label.minX - h
+                        ? r.minY : nil
+                }) else { break }
+                _ = take(boxes[i])
+                y = boxes[i].r.maxY
             }
         }
         return out
@@ -380,12 +402,18 @@ public enum SensitiveRules {
         func area(_ r: CGRect) -> CGFloat { r.width * r.height }
         let sorted = list.sorted { area($0.rect) > area($1.rect) }
         var kept: [SensitiveFinding] = []
+        var rows = sorted.count > 32 ? RowBands(sorted, heights: 1, rect: \.rect) : nil
         for s in sorted {
-            let inside = kept.contains { k in
-                let i = k.rect.intersection(s.rect)
-                return !i.isNull && area(i) > 0.6 * area(s.rect)
+            let threshold = 0.6 * area(s.rect)
+            func overlaps(_ i: Int) -> Bool {
+                let overlap = kept[i].rect.intersection(s.rect)
+                return !overlap.isNull && area(overlap) > threshold
             }
-            if !inside { kept.append(s) }
+            let inside = rows?.contains(near: s.rect.midY, where: overlaps) ?? kept.indices.contains(where: overlaps)
+            if !inside {
+                rows?.add(kept.count, s.rect)
+                kept.append(s)
+            }
         }
         kept.sort { a, b in
             if abs(a.rect.minY - b.rect.minY) > min(a.rect.height, b.rect.height) / 2 {

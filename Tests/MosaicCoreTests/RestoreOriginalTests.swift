@@ -17,6 +17,42 @@ final class RestoreOriginalTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelRotatedCropDoesNotReopenAMovedFileOrChangeExportStatus() throws {
+        let state = MosaicDocumentState()
+        let source = image(287, 109)
+        let missing = TestFiles.directory.appendingPathComponent(UUID().uuidString + ".png")
+        state.loadImage(source, fileName: "moved.png", sourceURL: missing)
+        state.commitStroke(MosaicStroke(tool: .pen, diameter: 5,
+            points: [CGPoint(x: 40, y: 25)], color: .blue))
+        state.commitStroke(MosaicStroke(tool: .arrow, diameter: 3,
+            points: [.zero, CGPoint(x: 50, y: 15)], color: .sampled(0x439872)))
+        state.undo()
+        state.markCurrentExported()
+        state.beginCrop()
+        state.rotateClockwiseInCrop()
+        XCTAssertEqual(state.strokes[0].color, .blue)
+        XCTAssertEqual(state.redoStack[0].color, .sampled(0x439872))
+        state.cancelCrop()
+        XCTAssertTrue(state.originalImage === source)
+        XCTAssertEqual(state.rotationQuarterTurns, 0)
+        XCTAssertEqual(state.currentItem?.isExported, true)
+        XCTAssertNil(state.errorMessage)
+
+        state.beginCrop()
+        state.rotateClockwiseInCrop()
+        state.applyCrop()
+        state.redo()
+        XCTAssertEqual(state.strokes.map(\.color), [.blue, .sampled(0x439872)])
+        XCTAssertEqual(state.currentItem?.isExported, false)
+        state.restoreOriginal()
+        XCTAssertEqual(state.originalImage?.width, 287)
+        state.undo()
+        XCTAssertEqual(state.originalImage?.height, 287)
+        XCTAssertEqual(state.strokes.map(\.color), [.blue, .sampled(0x439872)])
+        XCTAssertNil(state.errorMessage)
+    }
+
+    @MainActor
     func testCaptureWhileCroppingKeepsEditsOnTheirOwnImage() {
         let state = MosaicDocumentState()
         state.loadImage(image(400, 200), fileName: "first.png")
@@ -63,6 +99,71 @@ final class RestoreOriginalTests: XCTestCase {
         // A normal undo afterwards takes back the last stroke as usual.
         state.undo()
         XCTAssertEqual(state.strokes.count, 1)
+    }
+
+    @MainActor
+    func testCropUndoFollowsThePageAndNewMarksDropRedo() {
+        let state = MosaicDocumentState()
+        state.loadImage(image(120, 900), fileName: "first.png")
+        let area = NormalizedCropRect(x: 0.1, y: 0.2, width: 0.8, height: 0.1)
+        state.beginCrop()
+        state.draftCropRect = area
+        state.applyCrop()
+        XCTAssertTrue(state.canUndo)
+        state.openCapturedImage(image(150, 100), fileName: "second.png")
+        XCTAssertFalse(state.canUndo)
+        state.selectPrevious()
+        state.undo()
+        XCTAssertTrue(state.cropRect.isFull)
+        XCTAssertTrue(state.canRedo)
+        state.beginCrop()
+        XCTAssertFalse(state.canRedo)
+        state.applyCrop() // no change
+        state.redo()
+        XCTAssertEqual(state.currentItem?.cropRect, area)
+        state.undo()
+        state.commitStroke(MosaicStroke(tool: .pen, diameter: 3, points: [.zero], color: .red))
+        XCTAssertFalse(state.canRedo)
+        state.undo()
+        XCTAssertFalse(state.canUndo)
+    }
+
+    @MainActor
+    func testUndoInterleavesRotatedCropAndRedactionGroups() {
+        let state = MosaicDocumentState()
+        state.loadImage(image(400, 200), fileName: "marks.png")
+        let mask = MosaicStroke(tool: .rectangle, diameter: 5,
+                                rect: CGRect(x: 5, y: 11, width: 40, height: 20), group: 19)
+        let pen = MosaicStroke(tool: .arrow, diameter: 1, points: [CGPoint(x: 17, y: 9)], group: 19, color: .red)
+        state.commitStroke(mask)
+        state.commitStroke(pen)
+        state.beginCrop()
+        state.rotateClockwiseInCrop()
+        state.applyCrop()
+        XCTAssertEqual(state.strokes[0].rect, CGRect(x: 11, y: 355, width: 20, height: 40))
+        XCTAssertEqual(state.strokes[1].points, [CGPoint(x: 9, y: 383)])
+        state.commitStroke(mask)
+        state.beginCrop()
+        state.rotateClockwiseInCrop()
+        state.rotateClockwiseInCrop()
+        state.applyCrop()
+        let rotated = state.strokes
+        state.undo()
+        XCTAssertEqual(state.rotationQuarterTurns, 1)
+        XCTAssertEqual(state.strokes.last, mask)
+        state.undo()
+        XCTAssertEqual(state.strokes.count, 2)
+        state.undo()
+        XCTAssertEqual(state.strokes, [mask, pen])
+        XCTAssertEqual(state.originalImage?.width, 400)
+        state.undo()
+        XCTAssertFalse(state.canUndo)
+        state.redo()
+        XCTAssertEqual(state.strokes, [mask, pen])
+        for _ in 0..<3 { state.redo() }
+        XCTAssertEqual(state.strokes, rotated)
+        XCTAssertEqual(state.rotationQuarterTurns, 3)
+        XCTAssertFalse(state.canRedo)
     }
 
     @MainActor

@@ -852,7 +852,7 @@ struct ContentView: View {
     }
 
     private func saveImagePanel() {
-        if state.translationID == nil, let page = state.currentPDFPage {
+        if let page = state.currentPDFPage {
             savePDFPanel(page: page)
             return
         }
@@ -874,14 +874,7 @@ struct ContentView: View {
         }
         panel.accessoryView = formatAccessory.view
 
-        if panel.runModal() == .OK, let url = panel.url {
-            UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: Self.lastExportDirectoryKey)
-            do {
-                try state.exportImage(to: url)
-            } catch {
-                state.errorMessage = error.localizedDescription
-            }
-        }
+        finishExport(panel, retaining: formatAccessory)
     }
 
     /// A PDF exports whole (pictures only) or just the current page as PNG / JPEG.
@@ -895,7 +888,7 @@ struct ContentView: View {
         panel.message = "导出后仅保留图像，文字无法选中或搜索。"
 
         let total = state.pageNumber?.total ?? 1
-        let accessory = PDFExportAccessoryController(pageCount: total) { choice in
+        let accessory = ExportFormatAccessoryController(pageCount: total) { choice in
             let stem = (panel.nameFieldStringValue as NSString).deletingPathExtension
             switch choice {
             case .wholePDF:
@@ -913,13 +906,18 @@ struct ContentView: View {
         }
         panel.accessoryView = accessory.view
 
-        if panel.runModal() == .OK, let url = panel.url {
-            UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: Self.lastExportDirectoryKey)
-            do {
-                try state.exportImage(to: url)
-            } catch {
-                state.errorMessage = error.localizedDescription
-            }
+        finishExport(panel, retaining: accessory)
+    }
+
+    // An AppKit control doesn't retain its target. Keep the format controller
+    // alive for the entire modal panel, including the last format change.
+    private func finishExport(_ panel: NSSavePanel, retaining controller: AnyObject) {
+        guard withExtendedLifetime(controller, { panel.runModal() }) == .OK, let url = panel.url else { return }
+        UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: Self.lastExportDirectoryKey)
+        do {
+            try state.exportImage(to: url)
+        } catch {
+            state.errorMessage = error.localizedDescription
         }
     }
 
@@ -946,7 +944,7 @@ struct ContentView: View {
         }
         panel.accessoryView = formatAccessory.view
 
-        if panel.runModal() == .OK, let directoryURL = panel.url {
+        if withExtendedLifetime(formatAccessory, { panel.runModal() }) == .OK, let directoryURL = panel.url {
             UserDefaults.standard.set(directoryURL.path, forKey: Self.lastExportDirectoryKey)
             do {
                 try state.batchExportModified(to: directoryURL, format: chosenFormat)
@@ -1092,20 +1090,29 @@ struct ContentView: View {
 @MainActor
 private final class ExportFormatAccessoryController: NSObject {
     let view: NSView
-    private let popup: NSPopUpButton
-    private let onFormatChanged: (ExportFormat) -> Void
+    private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let select: (Int) -> Void
 
-    init(initialFormat: ExportFormat = .png, onFormatChanged: @escaping (ExportFormat) -> Void) {
-        self.onFormatChanged = onFormatChanged
-        self.popup = NSPopUpButton(frame: .zero, pullsDown: false)
+    convenience init(initialFormat: ExportFormat, onFormatChanged: @escaping (ExportFormat) -> Void) {
+        self.init(["PNG（无损）", "JPEG（体积小）"], selected: initialFormat == .jpeg ? 1 : 0) {
+            onFormatChanged($0 == 1 ? .jpeg : .png)
+        }
+    }
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 36))
+    convenience init(pageCount: Int, onChange: @escaping (PDFExportChoice) -> Void) {
+        self.init(["PDF（全部 \(pageCount) 页）", "PNG（仅当前页）", "JPEG（仅当前页）"], selected: 0) {
+            onChange($0 == 1 ? .pagePNG : $0 == 2 ? .pageJPEG : .wholePDF)
+        }
+    }
+
+    private init(_ titles: [String], selected: Int, select: @escaping (Int) -> Void) {
+        self.select = select
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 36))
         let label = NSTextField(labelWithString: "导出格式：")
         label.translatesAutoresizingMaskIntoConstraints = false
         popup.translatesAutoresizingMaskIntoConstraints = false
-        popup.addItems(withTitles: ["PNG（无损）", "JPEG（体积小）"])
-        popup.selectItem(at: initialFormat == .jpeg ? 1 : 0)
-
+        popup.addItems(withTitles: titles)
+        popup.selectItem(at: selected)
         container.addSubview(label)
         container.addSubview(popup)
 
@@ -1125,8 +1132,7 @@ private final class ExportFormatAccessoryController: NSObject {
     }
 
     @objc private func formatChanged() {
-        let selectedFormat: ExportFormat = popup.indexOfSelectedItem == 1 ? .jpeg : .png
-        onFormatChanged(selectedFormat)
+        select(popup.indexOfSelectedItem)
     }
 }
 

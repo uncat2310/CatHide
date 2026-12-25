@@ -168,7 +168,6 @@ struct CaptureInkControls: View {
     let tool: MosaicTool
     var onStyleChange: (_ shape: Bool?) -> Void = { _ in }
     @Bindable var settings = InkSettings.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         HStack(spacing: 0) {
@@ -202,11 +201,6 @@ struct CaptureInkControls: View {
         }
         .padding(.vertical, 5).padding(.horizontal, 7)
         .environment(\.tracksInactivePanel, true)
-        .environment(\.controlActiveState, .active)
-        .background {
-            Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency ? 1 : 0.34))
-        }
-        .floatingGlassCapsule()
-        .fixedSize()
+        .modifier(CaptureStripGlass())
     }
 }

@@ -211,13 +211,15 @@ struct FeatureSettings: View {
     NSPasteboard.general.setString(text, forType: .string)
 }
 
-@MainActor final class ToolWindow: NSWindow, NSWindowDelegate {
+@MainActor final class ToolWindow: NSPanel, NSWindowDelegate {
     private static var windows: [ToolWindow] = []
     func present() {
         delegate = self
+        hidesOnDeactivate = false
         isReleasedWhenClosed = false
         Self.windows.append(self)
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
+        makeKey()
     }
     func windowWillClose(_ notification: Notification) {
         Self.windows.removeAll { $0 === self }
@@ -233,20 +235,20 @@ struct FeatureSettings: View {
     override func cancelOperation(_ sender: Any?) { close() }
 }
 
-@MainActor func showTool<V: View>(_ title: String, content: V) {
+@MainActor func capturePreview<V: View>(_ title: String, content: V) -> ToolWindow {
     let area = NSScreen.main?.visibleFrame ?? .init(x: 0, y: 0, width: 900, height: 640)
+    // Auto-scroll can finish long after the shortcut. A nonactivating panel can
+    // receive Return and E even while the browser remains the active app.
     let window = ToolWindow(
         contentRect: .init(x: 0, y: 0, width: min(960, area.width * 0.9), height: min(680, area.height * 0.9)),
-        styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
+        styleMask: [.titled, .resizable, .closable, .miniaturizable, .nonactivatingPanel], backing: .buffered, defer: false)
     window.title = title
     window.minSize = .init(width: 730, height: 420)
     let host = NSHostingView(rootView: content)
     host.sizingOptions = []
     window.contentView = host
     window.center()
-    window.present()
-    NSApp.activate()
-    if !NSApp.isActive { window.orderFrontRegardless() }
+    return window
 }
 
 struct OutputButtons: View {

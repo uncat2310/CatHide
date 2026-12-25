@@ -132,48 +132,6 @@ enum PDFExportChoice {
     case pageJPEG
 }
 
-@MainActor
-final class PDFExportAccessoryController: NSObject {
-    let view: NSView
-    private let popup: NSPopUpButton
-    private let onChange: (PDFExportChoice) -> Void
-
-    init(pageCount: Int, onChange: @escaping (PDFExportChoice) -> Void) {
-        self.onChange = onChange
-        popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.addItems(withTitles: [
-            "PDF（全部 \(pageCount) 页）",
-            "PNG（仅当前页）",
-            "JPEG（仅当前页）",
-        ])
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 36))
-        let label = NSTextField(labelWithString: "导出为：")
-        label.translatesAutoresizingMaskIntoConstraints = false
-        popup.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(label)
-        container.addSubview(popup)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
-            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            popup.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
-            popup.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            popup.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -12),
-        ])
-        view = container
-        super.init()
-        popup.target = self
-        popup.action = #selector(changed)
-    }
-
-    @objc private func changed() {
-        switch popup.indexOfSelectedItem {
-        case 1: onChange(.pagePNG)
-        case 2: onChange(.pageJPEG)
-        default: onChange(.wholePDF)
-        }
-    }
-}
-
 /// The editor adds colours to the capture tools.
 struct InkControls: View {
     @Bindable var state: MosaicDocumentState

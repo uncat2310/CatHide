@@ -63,8 +63,12 @@ public enum MosaicRenderer {
     }
 
     public static func loadOrientedImage(from url: URL) throws -> CGImage {
+        try loadOrientedImage(from: url, pixelLimit: .max)
+    }
+
+    static func loadOrientedImage(from url: URL, pixelLimit: Int, quarterTurns: Int = 0) throws -> CGImage {
         guard let ciImage = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]),
-              let rendered = renderNormalizedCGImage(from: ciImage) else {
+              let rendered = renderNormalizedCGImage(from: oriented(ciImage, quarterTurns), pixelLimit: pixelLimit) else {
             throw MosaicRenderError.invalidImageFile
         }
         return rendered
@@ -77,9 +81,10 @@ public enum MosaicRenderer {
         return renderNormalizedCGImage(from: ciImage)
     }
 
-    private static func renderNormalizedCGImage(from ciImage: CIImage) -> CGImage? {
+    private static func renderNormalizedCGImage(from ciImage: CIImage, pixelLimit: Int = .max) -> CGImage? {
         let extent = ciImage.extent.integral
-        guard !extent.isEmpty, extent.width > 0, extent.height > 0 else {
+        guard !extent.isEmpty, extent.width > 0, extent.height > 0,
+              extent.width * extent.height <= CGFloat(pixelLimit) else {
             return nil
         }
         return ciContext.createCGImage(ciImage, from: extent, format: .RGBA8, colorSpace: workingColorSpace(for: ciImage.colorSpace))
@@ -220,25 +225,23 @@ public enum MosaicRenderer {
     }
 
     public static func rotateImage(_ image: CGImage, quarterTurns: Int) -> CGImage {
-        let turns = ((quarterTurns % 4) + 4) % 4
-        guard turns != 0 else { return image }
+        rotated(image, quarterTurns: quarterTurns) ?? image
+    }
 
-        let srcW = image.width
-        let srcH = image.height
-        let dstW = turns.isMultiple(of: 2) ? srcW : srcH
-        let dstH = turns.isMultiple(of: 2) ? srcH : srcW
-
-        guard let ctx = makeRGBAContext(width: dstW, height: dstH, space: image.colorSpace) else {
-            return image
+    // Keep the transform in the image pipeline. Drawing the entire rotated
+    // bitmap into a context can allocate several full pages for one viewport.
+    private static func oriented(_ image: CIImage, _ quarterTurns: Int) -> CIImage {
+        switch (quarterTurns % 4 + 4) % 4 {
+        case 1: image.oriented(.right)
+        case 2: image.oriented(.down)
+        case 3: image.oriented(.left)
+        default: image
         }
-        ctx.clear(CGRect(x: 0, y: 0, width: dstW, height: dstH))
-        ctx.translateBy(x: CGFloat(dstW) * 0.5, y: CGFloat(dstH) * 0.5)
-        ctx.rotate(by: -CGFloat(turns) * (.pi * 0.5))
-        ctx.draw(
-            image,
-            in: CGRect(x: -CGFloat(srcW) * 0.5, y: -CGFloat(srcH) * 0.5, width: CGFloat(srcW), height: CGFloat(srcH))
-        )
-        return ctx.makeImage() ?? image
+    }
+
+    static func rotated(_ image: CGImage, quarterTurns: Int) -> CGImage? {
+        guard quarterTurns % 4 != 0 else { return image }
+        return renderNormalizedCGImage(from: oriented(CIImage(cgImage: image), quarterTurns))
     }
 
     public static func cropImage(_ image: CGImage, normalizedCrop: NormalizedCropRect) -> CGImage {
@@ -332,10 +335,18 @@ public enum MosaicRenderer {
     }
 
     public static func drawStroke(_ stroke: MosaicStroke, into context: CGContext, scale: CGFloat) {
+        drawStroke(stroke, as: stroke.tool, into: context, scale: scale)
+    }
+
+    public static func drawMaskStroke(_ stroke: MosaicStroke, into context: CGContext, scale: CGFloat) {
+        drawStroke(stroke, as: .mosaic, into: context, scale: scale)
+    }
+
+    private static func drawStroke(_ stroke: MosaicStroke, as tool: MosaicTool, into context: CGContext, scale: CGFloat) {
         if let rect = stroke.rect {
             context.saveGState()
-            context.setBlendMode(stroke.tool == .eraser ? .clear : .normal)
-            let fillColor = stroke.tool == .eraser
+            context.setBlendMode(tool == .eraser ? .clear : .normal)
+            let fillColor = tool == .eraser
                 ? CGColor(red: 0, green: 0, blue: 0, alpha: 0)
                 : CGColor(red: 1, green: 1, blue: 1, alpha: 1)
             context.setFillColor(fillColor)
@@ -355,7 +366,7 @@ public enum MosaicRenderer {
             drawSegment(
                 from: first,
                 to: first,
-                tool: stroke.tool,
+                tool: tool,
                 diameter: stroke.diameter,
                 into: context,
                 scale: scale
@@ -364,7 +375,7 @@ public enum MosaicRenderer {
         }
 
         context.saveGState()
-        _ = configureStrokeStyle(tool: stroke.tool, diameter: stroke.diameter, scale: scale, in: context)
+        _ = configureStrokeStyle(tool: tool, diameter: stroke.diameter, scale: scale, in: context)
 
         context.beginPath()
         context.move(to: CGPoint(x: first.x * scale, y: first.y * scale))
@@ -375,40 +386,21 @@ public enum MosaicRenderer {
         context.restoreGState()
     }
 
-    public static func drawMaskStroke(_ stroke: MosaicStroke, into context: CGContext, scale: CGFloat) {
-        if let rect = stroke.rect {
-            let whiteStroke = MosaicStroke(
-                tool: .rectangle,
-                rect: rect,
-                effectStyle: stroke.effectStyle,
-                granularity: stroke.granularity
-            )
-            drawStroke(whiteStroke, into: context, scale: scale)
-            return
-        }
-        let whiteStroke = MosaicStroke(
-            tool: .mosaic,
-            diameter: stroke.diameter,
-            points: stroke.points,
-            effectStyle: stroke.effectStyle,
-            granularity: stroke.granularity
-        )
-        drawStroke(whiteStroke, into: context, scale: scale)
-    }
-
     public static func applyMaskedSource(
         _ source: CGImage,
         mask: CGImage,
         into context: CGContext,
-        in rect: CGRect
+        in rect: CGRect,
+        maskRect: CGRect? = nil
     ) {
+        let coverage = maskRect ?? rect
         context.saveGState()
         context.setBlendMode(.destinationOut)
-        context.draw(mask, in: rect)
+        context.draw(mask, in: coverage)
         context.restoreGState()
 
         context.saveGState()
-        context.clip(to: rect, mask: mask)
+        context.clip(to: coverage, mask: mask)
         context.setBlendMode(.plusLighter)
         context.draw(source, in: rect)
         context.restoreGState()
@@ -447,7 +439,6 @@ public enum MosaicRenderer {
             }
         }
         guard !strokes.isEmpty else { return true }
-        guard let runMaskContext = makeMaskContext(width: width, height: height) else { return false }
 
         let fullRect = CGRect(x: 0, y: 0, width: width, height: height)
 
@@ -471,23 +462,26 @@ public enum MosaicRenderer {
                 runEnd += 1
             }
 
-            runMaskContext.clear(fullRect)
-            runMaskContext.saveGState()
-            runMaskContext.translateBy(x: -origin.x, y: -origin.y)
-            for strokeIndex in index..<runEnd {
-                drawMaskStroke(strokes[strokeIndex], into: runMaskContext, scale: scale)
-            }
-
-            runMaskContext.restoreGState()
-            guard let maskImage = runMaskContext.makeImage() else { return false }
+            // Allocate only the pixels this run can touch. The source still
+            // uses the full tile, keeping the blur and mosaic lattice aligned.
+            let run = strokes[index..<runEnd]
+            index = runEnd
+            let box = run.reduce(CGRect.null) { $0.union($1.paintBounds) }
+                .applying(CGAffineTransform(scaleX: scale, y: scale))
+                .offsetBy(dx: -origin.x, dy: -origin.y)
+                .insetBy(dx: -1, dy: -1).integral.intersection(fullRect)
+            guard !box.isEmpty else { continue }
+            guard let mask = makeMaskContext(width: Int(box.width), height: Int(box.height)) else { return false }
+            mask.translateBy(x: -origin.x - box.minX, y: -origin.y - box.minY)
+            for stroke in run { drawMaskStroke(stroke, into: mask, scale: scale) }
+            guard let maskImage = mask.makeImage() else { return false }
             let sourceImage: CGImage?
             switch key {
             case .original: sourceImage = original
             case .effect(let spec): sourceImage = effectImageProvider(spec)
             }
             guard let sourceImage else { return false }
-            applyMaskedSource(sourceImage, mask: maskImage, into: context, in: fullRect)
-            index = runEnd
+            applyMaskedSource(sourceImage, mask: maskImage, into: context, in: fullRect, maskRect: box)
         }
         return true
     }
@@ -596,7 +590,10 @@ public enum MosaicRenderer {
         style: MosaicEffectStyle = .mosaic,
         cropRect: NormalizedCropRect = .full
     ) -> CGImage? {
-        if strokes.isEmpty { return cropImage(original, normalizedCrop: cropRect) }
+        if strokes.isEmpty {
+            if cropRect.isFull { return original }
+            return original.cropping(to: cropRect.cgImageCroppingRect(width: original.width, height: original.height))
+        }
         return ImageTiles(original: original, strokes: strokes, style: style, granularity: granularity)
             .export(crop: cropRect)
     }

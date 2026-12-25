@@ -1,5 +1,22 @@
 import CoreGraphics
 
+extension MosaicStroke {
+    /// Original-pixel bounds shared by tile lookup and the eraser. A quadratic
+    /// stays in the hull of its control points. The arrowhead extends at most
+    /// half its length beyond that hull. Leave two pixels for antialiasing.
+    var paintBounds: CGRect {
+        if let rect { return rect.standardized.insetBy(dx: -1, dy: -1) }
+        guard let first = points.first else { return .null }
+        var left = first.x, right = first.x, low = first.y, high = first.y
+        for p in points.dropFirst() {
+            left = min(left, p.x); right = max(right, p.x)
+            low = min(low, p.y); high = max(high, p.y)
+        }
+        let pad = (tool == .arrow ? max(6, diameter * 2.5) : diameter / 2) + 2
+        return CGRect(x: left - pad, y: low - pad, width: right - left + 2 * pad, height: high - low + 2 * pad)
+    }
+}
+
 /// Preserve the original strokes for undo. Only a mark touched by a later
 /// eraser needs a replacement outline. No full-page alpha layer on long images.
 public struct StrokeErasures {
@@ -8,8 +25,17 @@ public struct StrokeErasures {
     public var isEmpty: Bool { visible.isEmpty }
 
     public init(_ marks: [MosaicStroke] = [], includeMosaic: Bool = false) {
+        guard marks.contains(where: { $0.tool == .eraser }) else { return }
+        rebuild(marks, bounds: marks.map(\.paintBounds), includeMosaic: includeMosaic)
+    }
+
+    init(_ marks: [MosaicStroke], bounds: [CGRect]) {
+        rebuild(marks, bounds: bounds, includeMosaic: false)
+    }
+
+    private mutating func rebuild(_ marks: [MosaicStroke], bounds: [CGRect], includeMosaic: Bool) {
         for i in marks.indices where marks[i].tool == .eraser {
-            apply(marks[i], to: marks[..<i], includeMosaic: includeMosaic)
+            _ = cut(marks[i], area: bounds[i], marks: marks[..<i], bounds: bounds, includeMosaic: includeMosaic)
         }
     }
 
@@ -18,17 +44,23 @@ public struct StrokeErasures {
     @discardableResult
     public mutating func apply(_ eraser: MosaicStroke, to marks: ArraySlice<MosaicStroke>,
                                includeMosaic: Bool = false) -> Bool {
-        guard eraser.tool == .eraser, !marks.isEmpty else { return false }
-        let wipe = Self.outline(eraser)
-        let area = wipe.boundingBoxOfPath
+        guard eraser.tool == .eraser else { return false }
+        return cut(eraser, area: eraser.paintBounds, marks: marks, bounds: nil, includeMosaic: includeMosaic)
+    }
+
+    private mutating func cut(_ eraser: MosaicStroke, area: CGRect, marks: ArraySlice<MosaicStroke>,
+                              bounds: [CGRect]?, includeMosaic: Bool) -> Bool {
+        guard !area.isNull else { return false }
+        var outline: CGPath?
         var changed = false
         for i in marks.indices {
-            let mark = marks[i]
-            guard mark.isAnnotation || (includeMosaic && mark.tool == .mosaic) else { continue }
-            let radius = mark.diameter * (mark.tool == .arrow ? 2.5 : 0.5)
-            let bounds = mark.points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-            guard bounds.insetBy(dx: -radius, dy: -radius).intersects(area) else { continue }
-            let shape = visible[i] ?? Self.outline(mark)
+            let box = bounds?[i] ?? marks[i].paintBounds
+            guard box.intersects(area), marks[i].isAnnotation || (includeMosaic && marks[i].tool != .eraser) else { continue }
+            // Most erasers only touch a mask. Build a path once, only if a
+            // previous mark might actually need a vector subtraction.
+            let wipe = outline ?? Self.outline(eraser)
+            outline = wipe
+            let shape = visible[i] ?? Self.outline(marks[i])
             guard !shape.isEmpty, shape.intersects(wipe) else { continue }
             visible[i] = shape.subtracting(wipe)
             changed = true

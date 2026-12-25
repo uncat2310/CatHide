@@ -4,18 +4,14 @@ import Foundation
 
 /// Recognition boxes are expressed in Quartz coordinates, in source pixels.
 public struct TranslationBlock: Sendable {
-    public let text: String
-    public let rows: [CGRect]
-    public var rect: CGRect { rows.reduce(.null) { $0.union($1) } }
+    public private(set) var text: String
+    public private(set) var rows: [CGRect]
+    public private(set) var rect: CGRect
 
     public init(text: String, rect: CGRect) {
         self.text = text
+        self.rect = rect
         rows = [rect]
-    }
-
-    private init(text: String, rows: [CGRect]) {
-        self.text = text
-        self.rows = rows
     }
 
     /// Keep code fragments and syntax highlighting in the source image.
@@ -50,10 +46,14 @@ public struct TranslationBlock: Sendable {
                 propertyColumns[Int(line.rect.minX / 12), default: 0] += 1
             }
         }
-        let anchors = lines.filter { code($0.text) }
-        let filtered = lines.filter { line in
+        var anchors: [CGRect] = []
+        let prose = lines.filter {
+            if !code($0.text) { return true }
+            anchors.append($0.rect)
+            return false
+        }
+        let filtered = prose.filter { line in
             let word = line.text
-            if code(word) { return false }
             if lines.count > 8, word.utf8.count == 1 { return false }
             if word.count >= 4, names[word[...], default: 0] >= 3, word.first?.isUppercase == true,
                !["This", "That", "When", "From", "With", "More"].contains(word) { return false }
@@ -64,17 +64,18 @@ public struct TranslationBlock: Sendable {
             guard syntax.contains(line.text) else { return true }
             let box = line.rect
             return !anchors.contains {
-                let h = max(box.height, $0.rect.height)
-                return abs(box.midY - $0.rect.midY) < 6 * h && abs(box.midX - $0.rect.midX) < 10 * h
+                let h = max(box.height, $0.height)
+                return abs(box.midY - $0.midY) < 6 * h && abs(box.midX - $0.midX) < 10 * h
             }
         }
         // The detector may split the last one or two words off a long
         // line. Reconnect only overlapping neighbours on the same baseline.
         var joined: [Self] = []
+        var neighbours = RowBands(filtered, heights: 3, rect: \.rect)
         for line in filtered.sorted(by: { $0.rect.minX < $1.rect.minX }) {
             let r = line.rect
             if line.text.first?.isLowercase == true,
-               let i = joined.indices.reversed().first(where: { i in
+               let i = neighbours.last(near: r, matching: { i in
                    let p = joined[i].rect, h = max(r.height, p.height)
                    let gap = r.minX - p.maxX
                    return gap >= -0.55 * h && gap <= h * 0.18 && p.width > 8 * h
@@ -83,7 +84,9 @@ public struct TranslationBlock: Sendable {
                }) {
                 let previous = joined[i]
                 joined[i] = Self(text: previous.text + " " + line.text, rect: previous.rect.union(r))
+                neighbours.add(i, joined[i].rect, replacing: previous.rect)
             } else {
+                neighbours.add(joined.count, r)
                 joined.append(line)
             }
         }
@@ -94,37 +97,43 @@ public struct TranslationBlock: Sendable {
     /// table cells and neighbouring columns independently addressable.
     public static func paragraphs(_ input: [Self]) -> [Self] {
         var output: [Self] = []
+        var neighbours = RowBands(input, heights: 3, rect: \.rect)
         for original in input.sorted(by: { $0.rect.midY > $1.rect.midY }) {
             var line = original
             var r = line.rect
             guard r.width > 0, r.height > 0 else { continue }
             // Superscripts can make the detector include the line above in
             // a short trailing fragment. Keep its centre and match the peer.
-            if line.rows.count == 1, r.width < 3 * r.height {
-                for block in output.reversed() {
-                    guard let peer = block.rows.last, peer.height * 1.45 < r.height,
-                          abs(peer.minX - r.minX) < peer.height * 0.55,
-                          peer.midY - r.midY > peer.height * 0.6, peer.intersects(r) else { continue }
-                    r.origin.y = r.midY - peer.height / 2
-                    r.size.height = peer.height
-                    line = Self(text: original.text, rect: r)
-                    break
-                }
+            if line.rows.count == 1, r.width < 3 * r.height,
+               let i = neighbours.last(near: r, matching: { index in
+                   guard let peer = output[index].rows.last else { return false }
+                   return peer.height * 1.45 < r.height && abs(peer.minX - r.minX) < peer.height * 0.55
+                       && peer.midY - r.midY > peer.height * 0.6 && peer.intersects(r)
+               }), let peer = output[i].rows.last {
+                r.origin.y = r.midY - peer.height / 2
+                r.size.height = peer.height
+                line = Self(text: original.text, rect: r)
             }
-            let candidate = output.indices.reversed().first { index in
+            let candidate = neighbours.last(near: r) { index in
                 guard let p = output[index].rows.last else { return false }
                 let h = p.height
                 return p.minY >= r.maxY - h * 0.24 && p.minY - r.maxY < h * 0.78
                     && abs(p.minX - r.minX) < h * 0.48 && abs(h - r.height) < h * 0.19
                     && p.width >= h * 9 && r.width > h * 2
-                    && output[index].text.count >= 12
+                    && output[index].text.prefix(12).count == 12
                     && !".。!?！？:：".contains(output[index].text.last ?? " ")
                     && !line.text.hasPrefix("•")
             }
-            guard let i = candidate else { output.append(line); continue }
-            let prior = output[i]
-            let join = prior.text.last?.isASCII == true && line.text.first?.isASCII == true ? " " : ""
-            output[i] = Self(text: prior.text + join + line.text, rows: prior.rows + line.rows)
+            guard let i = candidate else {
+                neighbours.add(output.count, line.rows.last ?? r)
+                output.append(line)
+                continue
+            }
+            neighbours.add(i, line.rows.last ?? r, replacing: output[i].rows.last)
+            if output[i].text.last?.isASCII == true && line.text.first?.isASCII == true { output[i].text += " " }
+            output[i].text += line.text
+            output[i].rows.append(contentsOf: line.rows)
+            output[i].rect = output[i].rect.union(line.rect)
         }
         return normalizedCounters(output)
     }
@@ -184,7 +193,7 @@ public struct TranslationBlock: Sendable {
 }
 
 public enum TranslationLayout {
-    private struct ColorSample {
+    private struct ColorSample: Hashable {
         let r: CGFloat, g: CGFloat, b: CGFloat
         var luminance: CGFloat { r * 0.299 + g * 0.587 + b * 0.114 }
         var color: CGColor { CGColor(srgbRed: r, green: g, blue: b, alpha: 1) }
@@ -207,14 +216,15 @@ public enum TranslationLayout {
 
     /// Sample the unmodified image. Stop at any rule, icon, change of surface or adjacent text.
     private static func sample(_ box: CGRect, counter: Int, in ctx: CGContext) -> Patch? {
-        let bounds = CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height)
+        let width = ctx.width, height = ctx.height, pitch = ctx.bytesPerRow
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let rect = box.integral.intersection(bounds)
         guard rect.width >= 1, rect.height >= 1,
               let bytes = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         var x0 = Int(rect.minX)
         let x1 = Int(rect.maxX), y0 = Int(rect.minY), y1 = Int(rect.maxY)
         func pixel(_ x: Int, _ y: Int) -> ColorSample {
-            let j = (ctx.height - 1 - min(ctx.height - 1, max(0, y))) * ctx.bytesPerRow + 4 * x
+            let j = (height - 1 - min(height - 1, max(0, y))) * pitch + 4 * x
             return ColorSample(r: CGFloat(bytes[j]) / 255, g: CGFloat(bytes[j+1]) / 255, b: CGFloat(bytes[j+2]) / 255)
         }
         let dx = max(1, (x1-x0)/72)
@@ -222,8 +232,10 @@ public enum TranslationLayout {
             let values = stride(from: x0, to: x1, by: dx).map { pixel($0, y) }.sorted { $0.luminance < $1.luminance }
             return values[values.count/2]
         }
+        let dy = max(1, (y1-y0)/32)
         var samples: [ColorSample] = []
-        for y in stride(from: y0, to: y1, by: max(1, (y1-y0)/32)) {
+        samples.reserveCapacity(((x1-x0+dx-1)/dx) * ((y1-y0+dy-1)/dy))
+        for y in stride(from: y0, to: y1, by: dy) {
             for x in stride(from: x0, to: x1, by: dx) { samples.append(pixel(x,y)) }
         }
         samples.sort { $0.luminance < $1.luminance }
@@ -233,13 +245,13 @@ public enum TranslationLayout {
             let white: CGFloat = bg.luminance < 0.5 ? 1 : 0
             ink = ColorSample(r: white, g: white, b: white)
         }
-        let threshold = ink.distance(to: bg) * 0.65
-        let weight = samples.filter { $0.distance(to: bg) > threshold }.count
+        let contrast = ink.distance(to: bg), threshold = contrast * 0.65
+        let weight = samples.reduce(0) { $0 + ($1.distance(to: bg) > threshold ? 1 : 0) }
         // The OCR box sometimes clips descenders and the last antialiased column.
         // Extend only over ink touching that edge. Stop at whitespace or a long rule.
         let margin = min(5, max(1, Int((rect.height * 0.14).rounded())))
         func partOfGlyph(_ c: ColorSample) -> Bool {
-            c.distance(to: bg) > 0.045 && c.distance(to: ink) < ink.distance(to: bg)
+            c.distance(to: bg) > 0.045 && c.distance(to: ink) < contrast
         }
         var textRows = y0..<y1
         func hasInk(_ x: Int) -> Bool { textRows.contains { partOfGlyph(pixel(x,$0)) } }
@@ -280,13 +292,13 @@ public enum TranslationLayout {
             while left > max(x0-margin,0), canExtend(left-1) { left -= 1 }
         }
         if canExtend(x1-1) {
-            while last < min(x1+margin,ctx.width), canExtend(last) { last += 1 }
+            while last < min(x1+margin,width), canExtend(last) { last += 1 }
         }
         if low == y0, hasInkOnRow(y0) {
             while low > max(0,y0-margin), hasInkOnRow(low-1) { low -= 1 }
         }
         if high == y1, hasInkOnRow(y1-1) {
-            while high < min(ctx.height,y1+margin), hasInkOnRow(high) { high += 1 }
+            while high < min(height,y1+margin), hasInkOnRow(high) { high += 1 }
         }
         // Preserve the original, often heavier, digits of counters. Only split
         // at a real inter-word gap close to the expected width of the number.
@@ -326,7 +338,7 @@ public enum TranslationLayout {
         let layout = CGRect(x:CGFloat(start), y:CGFloat(low) + (inkHeight - rect.height) / 2,
                             width:CGFloat(x1-start), height:rect.height)
         var right = last
-        let limit = min(ctx.width, x1 + Int(min(rect.width * 0.6, rect.height * 4)))
+        let limit = min(width, x1 + Int(min(rect.width * 0.6, rect.height * 4)))
         outer: while right < limit {
             for y in stride(from: y0, to: y1, by: max(1, (y1-y0)/48)) {
                 if pixel(right, y).distance(to: bg) > 0.10 { break outer }
@@ -338,12 +350,45 @@ public enum TranslationLayout {
                      available: max(layout.width, CGFloat(right - start) - rect.height * 0.28), typeSize: typeSize)
     }
 
-    private static func fit(_ text: String, patches: [Patch], centered: Bool, labelSize: CGFloat?) -> [(CTLine, CGRect)] {
-        let height = patches.map(\.rect.height).min() ?? 0
-        guard height > 0 else { return [] }
-        let weight = patches[0].bold ? "HelveticaNeue-Bold" : "HelveticaNeue"
+    private struct LabelKey: Hashable {
+        let text: String
+        let size, width, height: CGFloat
+        let bold: Bool
+        let ink: ColorSample
+    }
+
+    private struct Placement {
+        let line: CTLine
+        let bounds: CGRect
+        let clip: CGRect
+
+        func draw(in ctx: CGContext, centered: Bool) {
+            ctx.saveGState()
+            ctx.clip(to: clip)
+            ctx.textPosition = CGPoint(x: centered ? clip.midX - bounds.midX : clip.minX - bounds.minX,
+                                       y: clip.midY - bounds.midY)
+            CTLineDraw(line, ctx)
+            ctx.restoreGState()
+        }
+    }
+
+    private static func fit(_ text: String, patches: [Patch], centered: Bool, labelSize: CGFloat?,
+                            cache: inout [LabelKey: Placement]) -> [Placement] {
+        guard let first = patches.first else { return [] }
+        let height = patches.reduce(first.rect.height) { min($0, $1.rect.height) }
+        let weight = first.bold ? "HelveticaNeue-Bold" : "HelveticaNeue"
         let string = text.replacingOccurrences(of: "\n", with: " ") as NSString
-        var size = min(height * 0.9, labelSize ?? patches.map(\.typeSize).min() ?? height * 0.72)
+        var size = min(height * 0.9, labelSize ?? patches.reduce(first.typeSize) { min($0, $1.typeSize) })
+        // Short repeated labels can reuse a shaped line within this image. Never
+        // reuse the origin (or share the cache across renders).
+        let single = patches.count == 1 && !centered
+        let key = single && string.length <= 64
+            ? LabelKey(text: text, size: size, width: first.available, height: height,
+                       bold: first.bold, ink: first.ink) : nil
+        if let key, let item = cache[key] {
+            return [Placement(line: item.line, bounds: item.bounds,
+                              clip: CGRect(origin: first.rect.origin, size: item.clip.size))]
+        }
         while size >= 1 {
             let font = CTFontCreateWithName(weight as CFString, size, nil)
             let source = NSAttributedString(string: string as String, attributes: [
@@ -351,11 +396,11 @@ public enum TranslationLayout {
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): patches[0].ink.color
             ])
             let typesetter = CTTypesetterCreateWithAttributedString(source)
-            var lines: [(CTLine, CGRect)] = []
+            var lines: [Placement] = []
             var start = 0
             for patch in patches {
                 let rect = patch.rect
-                let width = patches.count == 1 && !centered ? patch.available : rect.width
+                let width = single ? patch.available : rect.width
                 var count = CTTypesetterSuggestLineBreak(typesetter, start, width)
                 if count == 0 { count = CTTypesetterSuggestClusterBreak(typesetter, start, width) }
                 guard count > 0 else { break }
@@ -363,13 +408,34 @@ public enum TranslationLayout {
                 let ink = CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds])
                 guard ink.width <= width + 0.5, ink.height <= rect.height + 0.5 else { break }
                 let area = CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height)
-                lines.append((line,area))
+                lines.append(Placement(line: line, bounds: ink, clip: area))
                 start += count
-                if start == string.length { return lines }
+                if start == string.length {
+                    if let key, cache.count < 256 { cache[key] = lines[0] }
+                    return lines
+                }
             }
             size *= 0.92
         }
         return []
+    }
+
+    // Adjacent columns share labels. Search the sorted heights for the middle
+    // peer within ±20%, including the boundary even for fractional OCR boxes.
+    private static func labelSize(_ height: CGFloat, in peers: [CGFloat]) -> CGFloat? {
+        guard peers.count >= 3 else { return nil }
+        let limit = height * 0.20
+        func boundary(_ before: (CGFloat) -> Bool) -> Int {
+            var lo = 0, hi = peers.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if before(peers[mid]) { lo = mid + 1 } else { hi = mid }
+            }
+            return lo
+        }
+        let first = boundary { height - $0 > limit }
+        let end = boundary { $0 - height <= limit }
+        return end - first >= 3 ? peers[(first + end) / 2] * 0.69 : nil
     }
 
     public static func paint(_ values: [String], blocks: [TranslationBlock], over image: CGImage) -> CGImage? {
@@ -384,14 +450,19 @@ public enum TranslationLayout {
         var labels: [Int:[CGFloat]] = [:]
         let tolerance = max(2, normal * 0.25)
         for block in blocks {
-            let edge = Int(block.rect.minX / tolerance)
-            leadingEdges[edge, default: 0] += 1
-            if block.rows.count == 1 && block.text.count < 28 {
-                labels[edge, default: []].append(block.rect.height)
+            let x = block.rect.minX / tolerance
+            guard abs(x) <= CGFloat(image.width), block.rect.height.isFinite else { return nil }
+            let edge = Int(x)
+            let label = block.rows.count == 1 && block.text.count < 28
+            for k in (edge - 1)...(edge + 1) {
+                leadingEdges[k, default: 0] += 1
+                if label { labels[k, default: []].append(block.rect.height) }
             }
         }
+        for key in labels.keys { labels[key]?.sort() }
         var repairs: [Patch] = []
-        var placements: [(CTLine, CGRect, Bool)] = []
+        var placements: [(Placement, Bool)] = []
+        var cache: [LabelKey: Placement] = [:]
         for (block, raw) in zip(blocks, values) {
             if Task.isCancelled { return nil }
             var text = block.preservingCounter(in: raw)
@@ -407,20 +478,15 @@ public enum TranslationLayout {
                 text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
             }
             let edge = Int(block.rect.minX / tolerance)
-            let aligned = (edge-1...edge+1).reduce(0) { $0 + leadingEdges[$1,default:0] } > 1
+            let aligned = leadingEdges[edge, default: 0] > 1
             let centered = !aligned && !split && abs(block.rect.midX - CGFloat(image.width) / 2) < normal * 0.4
                 && block.rect.width < CGFloat(image.width) * 0.8
-            var labelSize: CGFloat?
-            if aligned, block.rows.count == 1, block.text.count < 28 {
-                let h = block.rect.height
-                let peers = (edge-1...edge+1).flatMap { labels[$0, default: []] }
-                    .filter { abs($0 - h) <= h * 0.20 }.sorted()
-                if peers.count >= 3 { labelSize = peers[peers.count/2] * 0.69 }
-            }
-            let lines = fit(text, patches: patches, centered: centered, labelSize: labelSize)
+            let label = aligned && block.rows.count == 1 && block.text.count < 28
+                ? labelSize(block.rect.height, in: labels[edge] ?? []) : nil
+            let lines = fit(text, patches: patches, centered: centered, labelSize: label, cache: &cache)
             guard !lines.isEmpty else { return nil }
             repairs += patches
-            placements += lines.map { ($0.0, $0.1, centered) }
+            for line in lines { placements.append((line, centered)) }
         }
         for patch in repairs {
             let r = patch.wipe
@@ -437,15 +503,7 @@ public enum TranslationLayout {
             ctx.restoreGState()
         }
         ctx.textMatrix = .identity
-        for (line, rect, centered) in placements {
-            ctx.saveGState()
-            ctx.clip(to: rect)
-            let ink = CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds])
-            ctx.textPosition = CGPoint(x: centered ? rect.midX - ink.midX : rect.minX - ink.minX,
-                                       y: rect.midY - ink.midY)
-            CTLineDraw(line, ctx)
-            ctx.restoreGState()
-        }
+        for (line, centered) in placements { line.draw(in: ctx, centered: centered) }
         return ctx.makeImage()
     }
 }

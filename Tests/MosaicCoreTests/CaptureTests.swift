@@ -246,6 +246,33 @@ final class TranslationLayoutTests: XCTestCase {
         XCTAssertTrue(blocks.contains { $0.text == "Another column with other text." })
     }
 
+    func testWrappedColumnsCrossSeveralBandBoundariesWithoutSwitchingColumns() {
+        var input: [TranslationBlock] = []
+        for i in 0..<10 {
+            for x in [0, 300] {
+                let text = x == 0 ? "First column line" : "Second column line"
+                input.append(TranslationBlock(text: text, rect: CGRect(x: x, y: 198 - i * 27, width: 225, height: 20)))
+            }
+        }
+        let output = TranslationBlock.paragraphs(input.reversed())
+        XCTAssertEqual(output.count, 2)
+        for block in output {
+            XCTAssertEqual(block.rows.count, 10)
+            XCTAssertEqual(Set(block.rows.map(\.minX)), [block.rect.minX])
+            XCTAssertEqual(block.rect.minY, -45)
+            XCTAssertEqual(block.rect.maxY, 218)
+        }
+    }
+
+    func testSplitWordNearBoundaryKeepsMostRecentlyMatchedRow() {
+        let rows = [
+            TranslationBlock(text: "This first sentence", rect: CGRect(x: 0, y: 49, width: 224, height: 20)),
+            TranslationBlock(text: "This second sentence", rect: CGRect(x: 4, y: 51, width: 220, height: 20)),
+            TranslationBlock(text: "continues", rect: CGRect(x: 225, y: 49, width: 96, height: 20)),
+        ]
+        XCTAssertEqual(Set(TranslationBlock.prose(rows).map(\.text)), ["This first sentence", "This second sentence continues"])
+    }
+
     func testZeroRequiresAnAlignedCountColumn() {
         func label(_ text: String, _ x: CGFloat, _ y: CGFloat) -> TranslationBlock {
             TranslationBlock(text: text, rect: CGRect(x: x, y: y, width: 110, height: 26))
@@ -264,6 +291,38 @@ final class TranslationLayoutTests: XCTestCase {
         XCTAssertEqual(count.preservingCounter(in: "正在观看"), "0 正在观看")
         XCTAssertEqual(count.preservingCounter(in: "有 0 人关注"), "有 0 人关注")
         XCTAssertEqual(TranslationBlock(text: "5 of 10", rect: .zero).preservingCounter(in: "进度"), "进度")
+    }
+
+    func testRepeatedLabelKeepsItsOwnPositionAndInk() throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 160, height: 160, bitsPerComponent: 8,
+            bytesPerRow: 640, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        var blocks: [TranslationBlock] = []
+        for i in 0..<4 {
+            let y = i * 40
+            ctx.setFillColor(CGColor(gray: i == 2 ? 0 : 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: y, width: 160, height: 40))
+            ctx.setFillColor(CGColor(gray: i == 2 ? 1 : 0, alpha: 1))
+            for x in stride(from: 12, to: 120, by: 14) {
+                ctx.fill(CGRect(x: x, y: y + 12, width: 7, height: 16))
+            }
+            blocks.append(TranslationBlock(text: "Departure",
+                rect: CGRect(x: 8, y: y + 8, width: 120, height: 24)))
+        }
+        let image = try XCTUnwrap(ctx.makeImage())
+        let output = try XCTUnwrap(TranslationLayout.paint(Array(repeating: "GO", count: 4),
+                                                           blocks: blocks, over: image))
+        let bytes = try XCTUnwrap(output.dataProvider?.data) as Data
+        func row(_ i: Int) -> [UInt8] {
+            let start = i * 40 * output.bytesPerRow
+            return stride(from: start, to: start + 40 * output.bytesPerRow, by: 4).map { bytes[$0] }
+        }
+        XCTAssertEqual(row(0), row(2))
+        XCTAssertEqual(row(0), row(3))
+        XCTAssertTrue(row(0).contains { $0 < 32 })
+        XCTAssertTrue(row(1).contains { $0 > 224 })
+        let invalid = TranslationBlock(text: "bad", rect: CGRect(x: CGFloat.nan, y: 0, width: 16, height: 16))
+        XCTAssertNil(TranslationLayout.paint(["无效"], blocks: [invalid], over: image))
     }
 
     func testTranslationSamplesInsideTheToolbarWhenTheOCRBoxStraddlesIt() throws {

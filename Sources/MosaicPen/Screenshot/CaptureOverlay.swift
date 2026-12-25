@@ -1713,7 +1713,6 @@ struct CaptureStrip: View {
     let availableWidth: CGFloat
     let tap: (CaptureToolbar.Item) -> Void
     @ObservedObject var recorder = Recorder.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     // All 16 actions use the same hit rectangle, including the gaps around symbols.
     private var side: CGFloat { min(36, floor((availableWidth - 48) / 16)) }
@@ -1742,12 +1741,7 @@ struct CaptureStrip: View {
         }
         .padding(5)
         .coordinateSpace(name: "captureStrip")
-        .environment(\.controlActiveState, .active)
-        .background {
-            Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency ? 1 : 0.34))
-        }
-        .floatingGlassCapsule()
-        .fixedSize()
+        .modifier(CaptureStripGlass())
     }
 
     // Balance symbol ink in a shared hit area. SF Symbols align to a text

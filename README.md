@@ -2,11 +2,11 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0.5
+# 猫猫藏藏 CatHide 2.0.6
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.5/CatHide-v2.0.5-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.5/CatHide-v2.0.5-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.6/CatHide-v2.0.6-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.6/CatHide-v2.0.6-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
@@ -16,6 +16,8 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 </picture>
 
 </div>
+
+**2.0.6**　长图预览可直接按键复制或精修，裁剪与旋转也能撤销。加快长图旋转、局部擦除和译文排版，降低多页 PDF 导出的内存占用。
 
 ## 从一次截图开始
 
@@ -93,9 +95,9 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 <img src="docs/screenshots/long.png" width="720" alt="长截图预览，蓝线标记可恢复的接缝，下方可撤销、重做、精修、保存和复制">
 
-**长图精修**　按 `E` 从顶部按宽度打开。滚轮上下浏览，`⌘` 加滚轮缩放，`Home` / `End` 跳到首尾，`Page Up` / `Page Down` 翻页。预览缩放不改变导出分辨率。
+**长图精修**　预览出现后，按 `Return` 复制，按 `E` 直接进入精修，从顶部按宽度打开。滚轮上下浏览，`⌘` 加滚轮缩放，`Home` / `End` 跳到首尾，`Page Up` / `Page Down` 翻页。预览缩放不改变导出分辨率。
 
-**跨屏裁剪**　打开裁剪，滚到起点选「裁掉上方」，再滚到终点选「裁掉下方」。只要当前画面就选「只留此屏」。固定比例在「比例」里。`Return` 完成，`Esc` 取消。
+**跨屏裁剪**　打开裁剪，滚到起点选「裁掉上方」，再滚到终点选「裁掉下方」。只要当前画面就选「只留此屏」。固定比例在「比例」里。`Return` 完成，`Esc` 取消。确认后可用 `⌘Z` 撤销裁剪和旋转，用 `⇧⌘Z` 重做。
 
 长图上限为 100,000 像素高，同时不超过 134,217,728 像素。动画、重复内容或遮挡可能导致拼接提前结束。遇到这种情况，请缩小选区，避开固定工具栏和视频。
 
@@ -111,7 +113,7 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 <img src="docs/screenshots/recording.png" width="480" alt="录屏设置，包含分辨率、帧率、编码、声音、指针、倒计时和保存位置">
 
-- 默认 1080p、30 fps、HEVC。可选 720p、1080p、2K（最高 2560 × 1440）和 30、60、120 fps。保持宽高比，小选区不放大。实际帧率取决于屏幕刷新率、画面更新和编码能力。
+- 默认 1080p、30 fps、HEVC。可选 720p、1080p、2K（最高 2560 × 1440）和 30、60、120 fps。保持宽高比，小选区不放大。实际帧率取决于屏幕刷新率、画面更新和编码能力。窗口被完全遮挡时，部分应用会暂停刷新，回到前台后继续。
 - 日常演示推荐 1080p、60 fps。HEVC 侧重节省空间，需要兼容旧设备时可选 H.264。设置里的每分钟体积是估算，静止页面和快速滚动的文件大小会不同。
 - 可选系统声音、静音、麦克风、系统声音加麦克风。麦克风和鼠标点击效果需要 macOS 15 或更高版本。保存目录可在「设置 → 录屏」更改。
 
@@ -122,9 +124,9 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 | <img src="docs/screenshots/before.png" alt="虚构聊天记录原图"> | <img src="docs/screenshots/after.png" alt="对联系方式、订单号和付款码分别打码，箭头标注重点"> |
 
 - **快速遮挡**　截图按 `A`，在本机查找电话、邮箱、姓名、地址、证件和订单编号、银行卡、条码等信息。识别中、失败或未找到内容时会暂停输出。黑块送入精修后已写进图片，想按类别挑选请先按 `⌘Z` 撤销，再按 `E`。
-- **逐项确认**　在精修里按 `A`，点击框或底部类别排除误识别。确认后可整批撤销。识别可能漏项，发送证件、账号或付款码前，请用不透明纯色完整遮挡并检查成图。
+- **逐项确认**　在精修里按 `A`，点击框或底部类别排除误识别。预览时先确认或取消打码，再复制、贴图或导出。确认后可整批撤销。识别可能漏项，发送证件、账号或付款码前，请用不透明纯色完整遮挡并检查成图。
 - **编辑图片**　拖入图片、PDF 或文件夹，或用 `⌘V` 粘贴。每张图单独保留修改和撤销记录。网格、水滴、实心方块分别切换马赛克、模糊和纯色。按住眼睛或 `\` 对照原图。
-- **PDF**　可逐页打码或对整份文档运行本机识别。导出的 PDF 逐页栅格化，原来的可搜索文字、链接和表单不保留。也可以只导出当前页图片。
+- **PDF**　可逐页打码或对整份文档运行本机识别。导出的 PDF 逐页栅格化，保留已应用的译文和打码，原来的可搜索文字、链接和表单不保留。也可以只导出当前页图片。
 - **保存与压缩**　进入精修，按 `⌥⌘S` 打开「智能压缩」，先看格式、大小与尺寸，再保存或复制。默认保留原尺寸。PNG 为无损编码，JPEG 有损。勾选「宽高减半」会减少像素，文件不一定更小。批量导出、普通 PNG 和 JPEG 导出仍可单独使用。
 
 <details>
