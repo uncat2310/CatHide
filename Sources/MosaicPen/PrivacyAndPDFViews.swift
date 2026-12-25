@@ -218,7 +218,7 @@ struct CompareOriginalButton: View {
                 }
         )
         .disabled(state.isCropping)
-        .help("按住查看原图 (\\)")
+        .help(Text(verbatim: "按住查看原图 (\\)"))
     }
 }
 

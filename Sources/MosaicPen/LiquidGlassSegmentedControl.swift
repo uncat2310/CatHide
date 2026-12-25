@@ -29,9 +29,7 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
                 max(0, Int(((currentThumbX + segmentWidth / 2.0) / segmentWidth).rounded(.down)))
             )
 
-            let trackFill = colorScheme == .dark
-                ? Color.white.opacity(0.09)
-                : Color.black.opacity(0.075)
+            let trackFill = Color.black.opacity(colorScheme == .dark ? 0.16 : 0.075)
             let trackStroke = Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.11)
 
             ZStack(alignment: .leading) {
@@ -57,11 +55,7 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
                         let isHovered = hoverIndex == index && !isActive
                         label(option)
                             .font(.system(size: 12, weight: isActive ? .semibold : .medium))
-                            .foregroundStyle(
-                                isActive
-                                    ? Color.primary
-                                    : (isHovered ? Color.primary.opacity(0.92) : Color.primary.opacity(0.78))
-                            )
+                            .foregroundStyle(Color.primary.opacity(isActive || isHovered ? 1 : 0.88))
                             .frame(width: segmentWidth, height: proxy.size.height)
                             .background {
                                 Capsule().fill(Color.primary.opacity(
@@ -159,8 +153,8 @@ struct LiquidGlassSegmentedControl<Option: Hashable & Identifiable, LabelContent
 
     @ViewBuilder
     private func restingThumb(width: CGFloat, height: CGFloat) -> some View {
-        let fillColor = colorScheme == .dark ? Color.white.opacity(0.22) : Color.white
-        let strokeColor = colorScheme == .dark ? Color.white.opacity(0.24) : Color.black.opacity(0.08)
+        let fillColor = colorScheme == .dark ? Color.white.opacity(0.18) : Color.white
+        let strokeColor = colorScheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.08)
 
         Capsule()
             .fill(fillColor)
@@ -216,40 +210,54 @@ struct LiquidGlassDragLens: View {
     }
 }
 
-extension View {
-    @ViewBuilder
-    private func floatingGlass<S: InsettableShape>(in shape: S) -> some View {
-        if #available(macOS 26.0, *) {
-            glassEffect(.regular, in: shape)
+/// Standard glass can leave light labels on a white document in Dark Mode.
+/// The backing follows the window appearance without sampling the canvas on every scroll.
+private struct FloatingGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var textPanel = false
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceTransparency) private var reduced
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if reduced || contrast == .increased {
+            content
+                .background(Color(nsColor: .windowBackgroundColor), in: shape)
+                .overlay(shape.strokeBorder(.separator, lineWidth: 1).allowsHitTesting(false))
+        } else if #available(macOS 26.0, *) {
+            let dark = scheme == .dark
+            let amount = textPanel ? 0.62 : (dark ? 0.54 : 0.36)
+            content
+                .background((dark ? Color.black : Color.white).opacity(amount), in: shape)
+                .glassEffect(.regular, in: shape)
         } else {
-            background(.regularMaterial, in: shape)
+            content.background(.regularMaterial, in: shape)
                 .overlay(shape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false))
         }
     }
+}
 
+extension View {
     func floatingGlassCapsule() -> some View {
-        floatingGlass(in: Capsule())
+        modifier(FloatingGlass(shape: Capsule()))
     }
 
     func floatingGlassCircle() -> some View {
-        floatingGlass(in: Circle())
+        modifier(FloatingGlass(shape: Circle()))
     }
 
-    func floatingGlassRoundedRect(cornerRadius: CGFloat = 18) -> some View {
-        floatingGlass(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    func floatingGlassRoundedRect(cornerRadius: CGFloat = 18, textPanel: Bool = false) -> some View {
+        modifier(FloatingGlass(shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                               textPanel: textPanel))
     }
 }
 
 /// Shared backing for the capture toolbar and its tool options.
 struct CaptureStripGlass: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
     func body(content: Content) -> some View {
         content
             .environment(\.controlActiveState, .active)
-            .background {
-                Capsule().fill(Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency ? 1 : 0.34))
-            }
             .floatingGlassCapsule()
             .fixedSize()
     }

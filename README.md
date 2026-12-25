@@ -2,11 +2,11 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0.6
+# 猫猫藏藏 CatHide 2.0.7
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.6/CatHide-v2.0.6-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.6/CatHide-v2.0.6-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.7/CatHide-v2.0.7-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.7/CatHide-v2.0.7-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
@@ -16,6 +16,8 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 </picture>
 
 </div>
+
+**2.0.7**　工具栏、取色和文字识别面板在深浅底图上都更清晰，跟随系统的透明度与对比度辅助设置。修正快捷键提示。从长图进入精修后，可直接按 Home、End 或翻页键浏览。
 
 **2.0.6**　长图预览可直接按键复制或精修，裁剪与旋转也能撤销。加快长图旋转、局部擦除和译文排版，降低多页 PDF 导出的内存占用。
 
