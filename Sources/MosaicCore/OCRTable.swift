@@ -190,16 +190,31 @@ struct OCRTable {
             if let i = rules.lastIndex(where: { $0.crosses(x, before: y, margin: h * 0.24, extend: extend) }) { return i + 1 }
             return 0
         }
-        var bands: [[Entry]] = []
+        func textRows(_ items: [Entry]) -> [[Entry]] {
+            var rows: [[Entry]] = []
+            for item in items.sorted(by: { $0.rect.midY < $1.rect.midY }) {
+                if let previous = rows.last?.first, item.rect.midY - previous.rect.midY <= h * 0.57 {
+                    rows[rows.count - 1].append(item)
+                } else { rows.append([item]) }
+            }
+            return rows
+        }
+        var bands: [[Entry]]
         if horizontal.count >= 2 {
             let grouped = Dictionary(grouping: entries) { index(horizontal, $0.rect.midX, $0.rect.midY) }
             bands = grouped.keys.sorted().compactMap { grouped[$0] }
-        } else {
-            for item in entries.sorted(by: { $0.rect.midY < $1.rect.midY }) {
-                if let previous = bands.last?.first, item.rect.midY - previous.rect.midY <= h * 0.57 {
-                    bands[bands.count - 1].append(item)
-                } else { bands.append([item]) }
+            // Underlined section titles can look like a ruled table. Split only
+            // when several sections have repeated, populated baselines. Keep
+            // real grid cells and one-off wrapped values intact.
+            if vertical.isEmpty {
+                let sections = bands.map(textRows)
+                let repeated = sections.lazy.filter { section in
+                    section.lazy.filter { $0.count >= 2 }.prefix(2).count == 2
+                }
+                if repeated.prefix(2).count == 2 { bands = sections.flatMap { $0 } }
             }
+        } else {
+            bands = textRows(entries)
         }
         guard bands.count >= 2 else { return }
         for i in bands.indices { bands[i].sort { $0.rect.minX < $1.rect.minX } }

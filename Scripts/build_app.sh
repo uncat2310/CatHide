@@ -124,9 +124,9 @@ cat > "$BUILD_BUNDLE/Contents/Info.plist" << 'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.7</string>
+    <string>2.0.8</string>
     <key>CFBundleVersion</key>
-    <string>17</string>
+    <string>18</string>
     <key>CatHideGitHubRepo</key>
     <string>uncat2310/CatHide</string>
     <key>LSHasLocalizedDisplayName</key>

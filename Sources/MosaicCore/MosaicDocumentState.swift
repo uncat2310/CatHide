@@ -282,31 +282,13 @@ public final class MosaicDocumentState {
     }
 
     public var canUndo: Bool {
-        !isCropping && suggestions == nil && (!strokes.isEmpty || pendingRestoreUndo != nil || currentItem?.crops.last != nil)
+        !isCropping && suggestions == nil && (!strokes.isEmpty || currentItem?.restoreSnapshot != nil || currentItem?.crops.last != nil)
     }
 
     /// 复原: there is something to take back to the original picture.
     public var canRestore: Bool {
         suggestions == nil && !isCropping && hasImage
             && (!strokes.isEmpty || !cropRect.isFull || rotationQuarterTurns != 0)
-    }
-
-    /// What 复原 removed, so one 撤销 brings it all back. Only for the item it was made on,
-    /// and only until something else is edited.
-    private struct RestoreSnapshot {
-        let itemID: UUID
-        let strokes: [MosaicStroke]
-        let redoStack: [MosaicStroke]
-        let cropRect: NormalizedCropRect
-        let rotationQuarterTurns: Int
-    }
-
-    private var restoreSnapshot: RestoreSnapshot?
-
-    private var pendingRestoreUndo: RestoreSnapshot? {
-        guard let restoreSnapshot, queue.indices.contains(currentIndex),
-              queue[currentIndex].id == restoreSnapshot.itemID else { return nil }
-        return restoreSnapshot
     }
 
     /// Committed strokes plus the selected suggestions (a preview until 应用).
@@ -778,8 +760,9 @@ public final class MosaicDocumentState {
     }
 
     private func commitMarks() {
-        restoreSnapshot = nil
+        endTranslationPreview()
         redoStack.removeAll()
+        if currentItem?.restoreSnapshot != nil { queue[currentIndex].restoreSnapshot = nil }
         if currentItem?.redoCrops.last != nil { queue[currentIndex].redoCrops.removeAll() }
         syncCurrentQueueItem()
     }
@@ -805,14 +788,16 @@ public final class MosaicDocumentState {
     /// One step back; strokes added together (one 自动识别 apply) go back together.
     public func undo() {
         guard canUndo else { return }
-        if let snapshot = pendingRestoreUndo {
+        if let snapshot = currentItem?.restoreSnapshot {
             guard applyEditState(
                 strokes: snapshot.strokes,
                 redoStack: snapshot.redoStack,
                 cropRect: snapshot.cropRect,
                 rotationQuarterTurns: snapshot.rotationQuarterTurns
             ) else { return }
-            restoreSnapshot = nil
+            queue[currentIndex].crops = snapshot.crops
+            queue[currentIndex].redoCrops = snapshot.redoCrops
+            queue[currentIndex].restoreSnapshot = nil
             showToast("已撤销复原")
             return
         }
@@ -845,17 +830,12 @@ public final class MosaicDocumentState {
     /// One 撤销 brings everything back.
     public func restoreOriginal() {
         guard canRestore, queue.indices.contains(currentIndex) else { return }
-        let snapshot = RestoreSnapshot(
-            itemID: queue[currentIndex].id,
-            strokes: strokes,
-            redoStack: redoStack,
-            cropRect: cropRect,
-            rotationQuarterTurns: rotationQuarterTurns
-        )
+        syncCurrentQueueItem(resetExportedIfChanged: false)
+        let snapshot = MosaicQueueItem.RestoreSnapshot(queue[currentIndex])
         guard applyEditState(strokes: [], redoStack: [], cropRect: .full, rotationQuarterTurns: 0) else { return }
         queue[currentIndex].crops.removeAll()
         queue[currentIndex].redoCrops.removeAll()
-        restoreSnapshot = snapshot
+        queue[currentIndex].restoreSnapshot = snapshot
         showToast("已恢复原图，可撤销")
     }
 
@@ -913,7 +893,6 @@ public final class MosaicDocumentState {
         rotationQuarterTurns = 0
         isComparingOriginal = false
         queue.removeAll()
-        restoreSnapshot = nil
         currentIndex = 0
         strokes.removeAll()
         redoStack.removeAll()
@@ -1057,7 +1036,7 @@ public final class MosaicDocumentState {
         let rotated = cropBackup?.rotationQuarterTurns != rotationQuarterTurns
         let changed = draftCropRect != cropRect || rotated
         if changed, let backup = cropBackup, queue.indices.contains(currentIndex) {
-            restoreSnapshot = nil
+            queue[currentIndex].restoreSnapshot = nil
             queue[currentIndex].crops.append(.init(count: backup.strokes.count, rect: backup.cropRect,
                                                    turns: backup.rotationQuarterTurns))
             queue[currentIndex].redoCrops.removeAll()
@@ -1476,6 +1455,7 @@ public final class MosaicDocumentState {
                     }
                     guard !masks.isEmpty else { continue }
                     queue[index].strokes += masks
+                    queue[index].restoreSnapshot = nil
                     queue[index].redoStack.removeAll()
                     queue[index].redoCrops.removeAll()
                     queue[index].isExported = false

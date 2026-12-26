@@ -35,22 +35,24 @@ final class DetectionHelperTests: XCTestCase {
         XCTAssertEqual(OCRWire.readResponse(from: out.fileHandleForReading)?.masks, [s])
     }
 
-    func testWorkerSeparatesJobsAndForgetsPreviousPixels() throws {
-        var worker = OCRWire.Worker()
-        func ask(_ image: CGImage, _ job: OCRJob) throws -> RecognizedPage {
-            let pipe = Pipe()
-            let data = try OCRWire.request(for: image, job: job)
-            let writer = pipe.fileHandleForWriting
-            DispatchQueue.global().async {
-                try? writer.write(contentsOf: data)
-                try? writer.close()
-            }
-            let reply = try XCTUnwrap(try worker.readAnswer(from: pipe.fileHandleForReading))
-            let output = Pipe()
-            try output.fileHandleForWriting.write(contentsOf: reply)
-            try output.fileHandleForWriting.close()
-            return try XCTUnwrap(OCRWire.readResponse(from: output.fileHandleForReading))
+    private var worker = OCRWire.Worker()
+
+    private func ask(_ image: CGImage, _ job: OCRJob, tile: Int = 0) throws -> RecognizedPage {
+        let pipe = Pipe()
+        let data = try OCRWire.request(for: image, job: job, tileIndex: tile)
+        let writer = pipe.fileHandleForWriting
+        DispatchQueue.global().async {
+            try? writer.write(contentsOf: data)
+            try? writer.close()
         }
+        let reply = try XCTUnwrap(try worker.readAnswer(from: pipe.fileHandleForReading))
+        let output = Pipe()
+        try output.fileHandleForWriting.write(contentsOf: reply)
+        try output.fileHandleForWriting.close()
+        return try XCTUnwrap(OCRWire.readResponse(from: output.fileHandleForReading))
+    }
+
+    func testWorkerSeparatesJobsAndForgetsPreviousPixels() throws {
         let phone = phoneImage()
         let blank = try XCTUnwrap(CGContext(data: nil, width: phone.width, height: phone.height,
             bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -69,6 +71,20 @@ final class DetectionHelperTests: XCTestCase {
         XCTAssertTrue(try ask(clean, .privacy).masks.isEmpty)
         XCTAssertTrue(try ask(clean, .reading).lines.isEmpty)
         XCTAssertEqual(try ask(phone, .privacy).masks, first.masks)
+    }
+
+    func testWorkerChecksEveryTileIncludingEditedAndUncachedTail() throws {
+        let a = makeTextImage(["Airport"]), b = makeTextImage(["Station"])
+        for job in [OCRJob.translation, .reading] {
+            for tile in 0...(OCRWire.cacheSlots + 1) {
+                let labels = try ask(tile.isMultiple(of: 2) ? a : b, job, tile: tile).lines.map(\.text)
+                XCTAssertEqual(labels, [tile.isMultiple(of: 2) ? "Airport" : "Station"])
+            }
+        }
+        XCTAssertEqual(try ask(a, .translation).lines.first?.text, "Airport")
+        XCTAssertEqual(try ask(a, .translation, tile: 1).lines.first?.text, "Airport")
+        XCTAssertEqual(try ask(b, .translation, tile: 2).lines.first?.text, "Station")
+        XCTAssertEqual(try ask(a, .translation, tile: 1000).lines.first?.text, "Airport")
     }
 
     /// The built helper answers over the pipe and exits once its input is closed.

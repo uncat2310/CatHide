@@ -14,19 +14,22 @@ struct GuideSheetView: View {
         VStack(alignment: .leading, spacing: 16) {
             Label("使用指南", systemImage: "book").font(.title2.bold())
             Divider()
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 13) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 9) {
                 row("camera.viewfinder", "截图", "拖选区域或点选窗口，回车复制",
                     KeyboardShortcuts.getShortcut(for: .screenshot)?.description ?? "未设置")
-                row("pencil.tip", "标注", "B 画笔　V 箭头　M 打码　X 橡皮", "")
+                row("pencil.tip", "标注", "B 画笔　V 箭头　M 打码笔　X 橡皮擦", "")
                 row("slider.horizontal.3", "粗细", "滚动或按方括号调节", "[  ]")
                 row("arrow.up.right", "箭头", "按住切换直线和弧线", "Shift")
-                row(Feature.redact.icon, "自动打码", "精修时可逐项确认", Feature.redact.key.uppercased())
-                row(Feature.ocr.icon, "识别", "提取文字和表格", Feature.ocr.key.uppercased())
-                row(Feature.translate.icon, "翻译", "按住 \\ 查看原文", Feature.translate.key.uppercased())
+                row(Feature.redact.icon, Feature.redact.title, "精修时可逐项确认", Feature.redact.key.uppercased())
+                row(Feature.ocr.icon, Feature.ocr.title, "复制文字或导出表格", Feature.ocr.key.uppercased())
+                row(Feature.translate.icon, Feature.translate.title, "按住 \\ 查看原文", Feature.translate.key.uppercased())
                 row("character.cursor.ibeam", "划词翻译", "选中文字后按快捷键",
                     KeyboardShortcuts.getShortcut(for: .translateSelection)?.description ?? "未设置")
+                row(Feature.palette.icon, Feature.palette.title, "查看主色或点选像素", Feature.palette.key.uppercased())
+                row(Feature.pin.icon, Feature.pin.title, "将选区置顶显示", Feature.pin.key.uppercased())
                 row(Feature.scroll.icon, "长截图", "只框选要滚动的一栏", Feature.scroll.key.uppercased())
                 row(Feature.record.icon, "录屏", "可录全屏、窗口或选区", Feature.record.key.uppercased())
+                row(Feature.edit.icon, Feature.edit.title, "继续裁剪、标注或打码", Feature.edit.key.uppercased())
                 row("square.and.arrow.up", "导出", "保存图片或整份 PDF",
                     shortcutStore.combo(for: .exportCurrent).displayString)
             }

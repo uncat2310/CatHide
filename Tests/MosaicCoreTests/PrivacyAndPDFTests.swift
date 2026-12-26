@@ -21,6 +21,22 @@ final class SensitiveRulesTests: XCTestCase {
         SensitiveRules.matchLine(line(text)).map { ($0.kind, $0.text) }
     }
 
+    func testOneTimeCodesAndOrganizationsAreDistinctFromPostalCodesAndCards() {
+        for label in ["验证码：527198", "OTP 527198", "Your verification code is 527198.", "Code 527198"] {
+            let hits = kinds(label)
+            XCTAssertEqual(hits.map { $0.0.rawValue }, ["otp"])
+            XCTAssertEqual(hits.map { $0.1 }, ["527198"])
+        }
+        for label in ["Status code 404", "ZIP code 527198", "Code 12", "527198", "验证码 123456789"] {
+            XCTAssertFalse(kinds(label).contains { $0.0.rawValue == "otp" })
+        }
+        XCTAssertEqual(kinds("CVV: 125").first?.0, .card)
+        XCTAssertEqual(kinds("杭州市示例小学").first?.0.rawValue, "org")
+        XCTAssertEqual(kinds("示例大学").first?.0.rawValue, "org")
+        XCTAssertFalse(kinds("我们大学毕业").contains { $0.0.rawValue == "org" })
+        XCTAssertTrue(kinds("浙江省杭州市示例区").contains { $0.0 == .address })
+    }
+
     func testUnavailableOrTruncatedGlyphsAndUTF16Offsets() {
         let box = CGRect(x: 55, y: 30, width: 9, height: 18)
         let missing = RecognizedTextLine(text: "电话：13912345678", glyphs: [box])
@@ -378,6 +394,30 @@ final class PDFSupportTests: XCTestCase {
     }
 
     @MainActor
+    func testPDFExportKeepsPageOrderSizesAndLastPage() throws {
+        let url = dir.appendingPathComponent("order.pdf")
+        for count in [1, 5, 8] {
+            try PDFSupport.writeImagePDF(count: count, to: url) { i in
+                let width = i.isMultiple(of: 2) ? 768 : 64
+                let context = try XCTUnwrap(MosaicRenderer.makeRGBAContext(width: width, height: 128))
+                context.setFillColor(gray: CGFloat(i) / 8, alpha: 1)
+                context.fill(CGRect(x: 0, y: 0, width: width, height: 128))
+                return (try XCTUnwrap(context.makeImage()), CGSize(width: 100 + i, height: 128))
+            }
+            let doc = try XCTUnwrap(CGPDFDocument(url as CFURL))
+            XCTAssertEqual(doc.numberOfPages, count)
+            for i in 0..<count {
+                let page = try XCTUnwrap(doc.page(at: i + 1))
+                XCTAssertEqual(page.getBoxRect(.mediaBox).size, CGSize(width: 100 + i, height: 128))
+                let ctx = try XCTUnwrap(MosaicRenderer.makeRGBAContext(width: 1, height: 1))
+                ctx.translateBy(x: -50, y: -64)
+                ctx.drawPDFPage(page)
+                let pixel = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+                XCTAssertEqual(Double(pixel[0]), Double(i) * 255 / 8, accuracy: 3)
+            }
+        }
+    }
+
     func testInterruptedPDFExportPreservesDestinationAndCleansTemporaryPageData() throws {
         let url = dir.appendingPathComponent("keep.pdf")
         Self.writeTextPDF(to: url, pages: 2)
@@ -393,6 +433,7 @@ final class PDFSupportTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), expected)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["keep.pdf"])
         XCTAssertThrowsError(try PDFSupport.writeImagePDF(pages: [], to: url))
+        XCTAssertThrowsError(try PDFSupport.writeImagePDF(pages: [(image, CGSize(width: CGFloat.nan, height: 90))], to: url))
         XCTAssertEqual(try Data(contentsOf: url), expected)
     }
 

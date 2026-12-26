@@ -232,6 +232,17 @@ final class TranslationLayoutTests: XCTestCase {
         XCTAssertEqual(TranslationBlock.paragraphs([note]).first?.rect, note.rect)
     }
 
+    func testSlightlyHigherRightHeadingDoesNotComeFirstInTranslationList() {
+        func label(_ s: String, x: Int, y: Int) -> TranslationBlock {
+            TranslationBlock(text: s, rect: CGRect(x: x, y: y, width: 104, height: 20))
+        }
+        let blocks = TranslationBlock.paragraphs([
+            label("Ticket office", x: 320, y: 202), label("Train station", x: 125, y: 199),
+            label("Platform 12", x: 0, y: 188), label("Open daily", x: 320, y: 186)
+        ])
+        XCTAssertEqual(blocks.map(\.text), ["Train station", "Ticket office", "Platform 12", "Open daily"])
+    }
+
     func testLabelsAndSeparateColumns() {
         func row(_ text: String, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat) -> TranslationBlock {
             TranslationBlock(text: text, rect: CGRect(x: x, y: y, width: w, height: 20))
@@ -291,6 +302,36 @@ final class TranslationLayoutTests: XCTestCase {
         XCTAssertEqual(count.preservingCounter(in: "正在观看"), "0 正在观看")
         XCTAssertEqual(count.preservingCounter(in: "有 0 人关注"), "有 0 人关注")
         XCTAssertEqual(TranslationBlock(text: "5 of 10", rect: .zero).preservingCounter(in: "进度"), "进度")
+    }
+
+    func testTranslationKeepsBoldHeadingLargerThanAlignedBody() throws {
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 160, height: 256, bitsPerComponent: 8,
+            bytesPerRow: 640, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 256))
+        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        let blocks = (0..<4).map { i -> TranslationBlock in
+            let heading = i == 0
+            let y = 192 - i * 64
+            for x in stride(from: 12, to: 120, by: 14) {
+                ctx.fill(CGRect(x: x, y: y + 10, width: heading ? 5 : 3, height: heading ? 39 : 27))
+            }
+            return TranslationBlock(text: "Tickets", rect: CGRect(x: 8, y: y + 3, width: 120, height: heading ? 53 : 43))
+        }
+        let image = try XCTUnwrap(ctx.makeImage())
+        let result = try XCTUnwrap(TranslationLayout.paint(Array(repeating: "GO", count: 4),
+                                                           blocks: blocks, over: image))
+        let pixels = try XCTUnwrap(result.dataProvider?.data) as Data
+        func inkHeight(_ row: Int) -> Int {
+            let start = row * 64 * result.bytesPerRow
+            return (0..<64).filter { y in
+                let base = start + y * result.bytesPerRow
+                return (0..<result.width).contains { x in pixels[base + x * 4] < 128 }
+            }.count
+        }
+        XCTAssertGreaterThan(inkHeight(0), inkHeight(1) + 4)
+        XCTAssertEqual(inkHeight(1), inkHeight(3))
     }
 
     func testRepeatedLabelKeepsItsOwnPositionAndInk() throws {

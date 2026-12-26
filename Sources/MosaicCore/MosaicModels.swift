@@ -385,6 +385,24 @@ public struct MosaicQueueItem: Identifiable, Sendable {
     }
     var crops: [CropStep] = []
     var redoCrops: [CropStep] = []
+    /// A single reset can be undone independently on each page. Retain only
+    /// the copy-on-write edit lists, never a source image or another snapshot.
+    final class RestoreSnapshot: Sendable {
+        let strokes, redoStack: [MosaicStroke]
+        let crops, redoCrops: [CropStep]
+        let cropRect: NormalizedCropRect
+        let rotationQuarterTurns: Int
+
+        init(_ item: MosaicQueueItem) {
+            strokes = item.strokes
+            redoStack = item.redoStack
+            crops = item.crops
+            redoCrops = item.redoCrops
+            cropRect = item.cropRect
+            rotationQuarterTurns = item.rotationQuarterTurns
+        }
+    }
+    var restoreSnapshot: RestoreSnapshot?
     public let id: UUID
     public let sourceURL: URL?
     public var fileName: String

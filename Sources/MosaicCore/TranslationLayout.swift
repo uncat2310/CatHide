@@ -98,7 +98,22 @@ public struct TranslationBlock: Sendable {
     public static func paragraphs(_ input: [Self]) -> [Self] {
         var output: [Self] = []
         var neighbours = RowBands(input, heights: 3, rect: \.rect)
-        for original in input.sorted(by: { $0.rect.midY > $1.rect.midY }) {
+        // Anchor each baseline before sorting it from left to right. Using a
+        // tolerance in the sort comparator itself would not be transitive.
+        var ordered = input.sorted { $0.rect.midY > $1.rect.midY }
+        var start = 0
+        while start < ordered.count {
+            let anchor = ordered[start].rect
+            var end = start + 1
+            while end < ordered.count {
+                let next = ordered[end].rect
+                guard anchor.midY - next.midY <= min(anchor.height, next.height) / 2 else { break }
+                end += 1
+            }
+            if end > start + 1 { ordered[start..<end].sort { $0.rect.minX < $1.rect.minX } }
+            start = end
+        }
+        for original in ordered {
             var line = original
             var r = line.rect
             guard r.width > 0, r.height > 0 else { continue }
@@ -334,6 +349,10 @@ public enum TranslationLayout {
         let above = top.distance(to: bg) < 0.12 ? top : bg
         let below = bottom.distance(to: bg) < 0.12 ? bottom : bg
         let inkHeight = CGFloat(high - low)
+        // OCR includes vertical padding. Estimate weight over the glyph band,
+        // limiting the correction for a line made up of punctuation.
+        let band = min(rect.height, max(inkHeight, rect.height * 0.70))
+        let bold = CGFloat(weight) * rect.height > CGFloat(samples.count) * band * 0.31
         let typeSize = min(rect.height * 0.80, max(rect.height * 0.52, inkHeight * 1.14))
         let layout = CGRect(x:CGFloat(start), y:CGFloat(low) + (inkHeight - rect.height) / 2,
                             width:CGFloat(x1-start), height:rect.height)
@@ -346,7 +365,7 @@ public enum TranslationLayout {
             right += 1
         }
         return Patch(rect: layout, wipe: wipe, keptCounter: keptCounter, ink: ink, top: above, bottom: below,
-                     bold: weight * 3 > samples.count,
+                     bold: bold,
                      available: max(layout.width, CGFloat(right - start) - rect.height * 0.28), typeSize: typeSize)
     }
 
@@ -481,7 +500,9 @@ public enum TranslationLayout {
             let aligned = leadingEdges[edge, default: 0] > 1
             let centered = !aligned && !split && abs(block.rect.midX - CGFloat(image.width) / 2) < normal * 0.4
                 && block.rect.width < CGFloat(image.width) * 0.8
-            let label = aligned && block.rows.count == 1 && block.text.count < 28
+            // A column can contain both short labels and heavier section headings.
+            // Keep the headings' measured size rather than the body-text median.
+            let label = aligned && !patches[0].bold && block.rows.count == 1 && block.text.count < 28
                 ? labelSize(block.rect.height, in: labels[edge] ?? []) : nil
             let lines = fit(text, patches: patches, centered: centered, labelSize: label, cache: &cache)
             guard !lines.isEmpty else { return nil }
