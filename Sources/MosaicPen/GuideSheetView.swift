@@ -56,9 +56,9 @@ struct GuideSheetView: View {
         .onExitCommand(perform: onClose)
     }
 
-    private func row(_ icon: String, _ title: String, _ hint: String, _ key: String) -> some View {
+    private func row(_ icon: FeatureIcon, _ title: String, _ hint: String, _ key: String) -> some View {
         GridRow {
-            Image(systemName: icon).foregroundStyle(.tint)
+            icon.image().foregroundStyle(.tint)
                 .frame(width: 20, height: 20).accessibilityHidden(true)
             Text(title).fontWeight(.medium)
             Text(hint).foregroundStyle(.secondary)

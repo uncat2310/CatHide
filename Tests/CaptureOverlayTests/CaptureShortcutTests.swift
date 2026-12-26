@@ -56,6 +56,29 @@ private final class OverlayFixture {
 }
 
 final class CaptureShortcutTests: XCTestCase {
+    @MainActor func testAutomaticMaskSymbolKeepsTilesAndSparkleAtToolbarSizes() throws {
+        for points: CGFloat in [16, 18] {
+            for scale: CGFloat in [1, 2] {
+                let renderer = ImageRenderer(content: Feature.redact.icon.image(size: points).foregroundStyle(.white))
+                renderer.scale = scale
+                let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                XCTAssertEqual(rep.pixelsWide, Int(points * scale))
+                XCTAssertEqual(rep.pixelsHigh, rep.pixelsWide)
+                let unit = points * scale / 24
+                func alpha(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+                    rep.colorAt(x: Int(x * unit), y: Int(y * unit))?.alphaComponent ?? 0
+                }
+                for row in 0..<3 {
+                    for col in 0...row {
+                        XCTAssertGreaterThan(alpha(4 + 7 * CGFloat(col), 5 + 7 * CGFloat(row)), 0.8)
+                    }
+                }
+                XCTAssertGreaterThan(alpha(18, 7), 0.8)
+                XCTAssertLessThan(alpha(8, 19), 0.25)
+            }
+        }
+    }
+
     @MainActor func testBackspaceClearsGlobalShortcutWithoutAVisibleDeleteButton() throws {
         _ = NSApplication.shared
         var updates: [KeyboardShortcuts.Shortcut?] = []
