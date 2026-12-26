@@ -3,6 +3,47 @@ import MosaicCore
 import SwiftUI
 import simd
 
+/// Standard actions use SF Symbols. The automatic mask is the same six tiles
+/// and sparkle in the editor, capture strip, shortcuts and guide on both platforms.
+enum FeatureIcon: ExpressibleByStringLiteral {
+    case system(String)
+    case redact
+
+    init(stringLiteral value: String) { self = .system(value) }
+
+    @MainActor @ViewBuilder
+    func image(size: CGFloat = 16) -> some View {
+        switch self {
+        case .system(let symbol):
+            Image(systemName: symbol)
+        case .redact:
+            AutoRedactGlyph().fill(.foreground).frame(width: size, height: size)
+        }
+    }
+}
+
+private struct AutoRedactGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let unit = min(rect.width, rect.height) / 24
+        let origin = CGPoint(x: rect.midX - 12 * unit, y: rect.midY - 12 * unit)
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: origin.x + x * unit, y: origin.y + y * unit)
+        }
+        var path = Path()
+        for row in 0..<3 {
+            for column in 0...row {
+                let tile = CGRect(origin: point(2 + 7 * CGFloat(column), 3 + 7 * CGFloat(row)),
+                                  size: CGSize(width: 4 * unit, height: 4 * unit))
+                path.addRoundedRect(in: tile, cornerSize: CGSize(width: unit, height: unit))
+            }
+        }
+        path.addLines([point(18, 1), point(19.6, 5.4), point(24, 7), point(19.6, 8.6),
+                       point(18, 13), point(16.4, 8.6), point(12, 7), point(16.4, 5.4)])
+        path.closeSubpath()
+        return path
+    }
+}
+
 enum Feature: String, CaseIterable {
     case redact = "a"
     case ocr = "o"
@@ -25,9 +66,9 @@ enum Feature: String, CaseIterable {
         case .edit: "精修"
         }
     }
-    var icon: String {
+    var icon: FeatureIcon {
         switch self {
-        case .redact: "lock.shield"
+        case .redact: .redact
         case .ocr: "text.viewfinder"
         case .translate: "character.bubble"
         case .palette: "eyedropper"
@@ -36,6 +77,9 @@ enum Feature: String, CaseIterable {
         case .record: "record.circle"
         case .edit: "slider.horizontal.3"
         }
+    }
+    @MainActor var label: some View {
+        Label { Text(title) } icon: { icon.image() }
     }
     @MainActor func open(_ image: CGImage, scale: CGFloat = 1, at rect: CGRect? = nil) {
         switch self {
@@ -125,7 +169,7 @@ struct FeatureSettings: View {
         let active = listening == feature
         let key = keys[Feature.allCases.firstIndex(of: feature)!].uppercased()
         return HStack {
-            Image(systemName: feature.icon).frame(width: 20).foregroundStyle(.secondary)
+            feature.icon.image().frame(width: 20).foregroundStyle(.secondary)
             Text(feature.compactTitle)
             Spacer()
             Button {

@@ -333,7 +333,7 @@ struct ContentView: View {
                             Task { await state.startAutoDetect() }
                         }
                     } label: {
-                        Image(systemName: Feature.redact.icon)
+                        Feature.redact.icon.image(size: 18)
                             .foregroundStyle(state.suggestions != nil ? Color.accentColor : Color.primary)
                             .accessibilityLabel(state.suggestions == nil ? Feature.redact.title : "取消自动打码")
                     }
@@ -496,7 +496,7 @@ struct ContentView: View {
 
     private func imageAction(_ feature: Feature) -> some View {
         let shortcut = feature.editorAction.map { shortcutStore.combo(for: $0).hintSuffix } ?? ""
-        return Button(feature.title, systemImage: feature.icon) {
+        return Button {
             if feature == .translate { toggleTranslation(); return }
             if feature == .ocr || feature == .palette { toggleSideTool(feature); return }
             guard let image = state.renderFinalImage() else {
@@ -504,7 +504,7 @@ struct ContentView: View {
                 return
             }
             feature.open(image)
-        }
+        } label: { feature.label }
         .disabled(feature == .pin ? !state.canShareCurrentPage :
                   (state.isCropping || state.suggestions != nil || state.busyMessage != nil))
         .help(feature == .translate && state.translationID != nil ? "关闭翻译" + shortcut : feature.title + shortcut)

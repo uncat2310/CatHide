@@ -2,28 +2,28 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0.8
+# 猫猫藏藏 CatHide 2.0.9
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.8/CatHide-v2.0.8-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.8/CatHide-v2.0.8-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.9/CatHide-v2.0.9-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.9/CatHide-v2.0.9-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark.png">
-  <img src="docs/screenshots/light.png" alt="精修窗口，上方可直接选择识别、翻译、取色和贴图，下方切换打码方式、强度和缩放">
+  <img src="docs/screenshots/light.png" alt="精修窗口，聊天记录中已遮住地址、订单号和二维码，上方是自动打码、识别、翻译、取色和贴图">
 </picture>
 
 </div>
 
-**2.0.8**　自动打码可识别验证码和部分单位名。修正双栏标题的阅读顺序，减少带下划线的表格行被错误合并。撤销还原操作后，裁剪和旋转记录也能找回。长图识别和多页 PDF 导出更省内存。
+**2.0.9**　截图和精修都用「马赛克方格＋星光」表示自动打码。点击图标或按 `A`，在本机识别敏感信息。
 
 ## 从一次截图开始
 
 按 `F1` 定格屏幕，拖出选区，或单击选中窗口。按 `↩` 或双击复制，`⌘S` 保存。**默认按原像素输出无损 PNG**。按 `Esc` 退出。F1 用作亮度键时可按 `fn F1`，也可以在「设置 → 快捷键」改键。
 
-<img src="docs/screenshots/toolbar.png" width="720" alt="截图工具栏，鼠标停在保存图标上时单独高亮">
+<img src="docs/screenshots/toolbar.png" width="720" alt="截图工具栏，星光方格表示自动打码，悬停时单独高亮">
 
 | 想做什么 | 按键 | 操作 |
 | --- | :---: | --- |

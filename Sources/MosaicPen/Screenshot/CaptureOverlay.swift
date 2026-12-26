@@ -1764,12 +1764,12 @@ struct CaptureStrip: View {
         }
     }
 
-    private func button(_ item: CaptureToolbar.Item, _ icon: String, _ label: String, _ shortcut: String,
+    private func button(_ item: CaptureToolbar.Item, _ icon: FeatureIcon, _ label: String, _ shortcut: String,
                         stopping: Bool = false) -> some View {
         let active = (protected && item == .feature(.redact)) || (picking && item == .feature(.palette))
             || (translating && item == .feature(.translate)) || (selected.map { item == .tool($0) } ?? false)
         return Button { tap(item) } label: {
-            Image(systemName: icon)
+            icon.image(size: min(18, side * 0.54))
                 .symbolRenderingMode(.monochrome)
                 .font(.system(size: min(16, side * 0.48), weight: .medium))
                 .offset(y: symbolOffset(item))
@@ -1901,14 +1901,15 @@ struct SpanningPreview: View {
                                 model.start()
                             }
                         } label: {
-                            Label(f.title, systemImage: f.icon)
+                            f.label
                         }.labelStyle(.iconOnly).buttonStyle(ToolButtonStyle(selected: tool == f)).help(f.title)
                     }
                 }
                 Group {
-                    Button("贴图", systemImage: Feature.pin.icon) {
+                    Button {
                         Feature.pin.open(output ?? image, scale: scale)
-                    }.labelStyle(.iconOnly)
+                    } label: { Feature.pin.label }
+                    .labelStyle(.iconOnly)
                     OutputButtons(scale: scale) { output ?? image }
                 }.disabled((tool == .translate || tool == .redact) && output == nil)
             }.padding(10).floatingGlassCapsule()
