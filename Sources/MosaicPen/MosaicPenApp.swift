@@ -437,7 +437,7 @@ struct CatHideApp: App {
                 .applyShortcut(shortcutStore.combo(for: .toggleCrop))
                 .disabled(isActionDisabled(.toggleCrop, baseDisabled: !state.canCrop && !state.isCropping))
 
-                Button(state.suggestions == nil ? "识别隐私信息" : "取消自动识别") {
+                Button(state.suggestions == nil ? Feature.redact.title : "取消自动打码") {
                     if state.suggestions != nil {
                         state.cancelSuggestions()
                     } else {

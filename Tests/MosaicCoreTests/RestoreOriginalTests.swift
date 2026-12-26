@@ -96,7 +96,10 @@ final class RestoreOriginalTests: XCTestCase {
         XCTAssertEqual(state.rotationQuarterTurns, 1)
         XCTAssertEqual(state.originalImage?.width, 200)
 
-        // A normal undo afterwards takes back the last stroke as usual.
+        // Continue in edit order, including the crop made after the pen.
+        state.undo()
+        XCTAssertEqual(state.rotationQuarterTurns, 0)
+        XCTAssertEqual(state.strokes.count, 2)
         state.undo()
         XCTAssertEqual(state.strokes.count, 1)
     }
@@ -176,5 +179,70 @@ final class RestoreOriginalTests: XCTestCase {
         state.undo()
         XCTAssertTrue(state.strokes.isEmpty)
         XCTAssertFalse(state.canUndo, "the old edits do not come back after new work")
+    }
+
+    @MainActor
+    func testRestoreIsPerItemAcrossEditsAndRemoval() {
+        let state = MosaicDocumentState()
+        state.loadImage(image(232, 92), fileName: "a.png")
+        let a = MosaicStroke(tool: .rectangle, rect: CGRect(x: 8, y: 16, width: 96, height: 26))
+        state.commitStroke(a)
+        state.restoreOriginal()
+        state.openCapturedImage(image(180, 500), fileName: "b.png")
+        let b = MosaicStroke(tool: .pen, diameter: 3, points: [.zero], color: .red)
+        state.commitStroke(b)
+        state.restoreOriginal()
+        state.selectPrevious()
+        XCTAssertTrue(state.canUndo)
+        state.undo()
+        XCTAssertEqual(state.strokes, [a])
+        state.removeItem(at: 0)
+        XCTAssertTrue(state.canUndo)
+        state.undo()
+        XCTAssertEqual(state.strokes, [b])
+    }
+
+    @MainActor
+    func testUndoRestorePreservesBothSidesOfCropHistory() {
+        let state = MosaicDocumentState()
+        state.loadImage(image(170, 726), fileName: "page.png")
+        let area = NormalizedCropRect(x: 0.1, y: 0.15, width: 0.8, height: 0.7)
+        state.beginCrop()
+        state.draftCropRect = area
+        state.applyCrop()
+        state.beginCrop()
+        state.rotateClockwiseInCrop()
+        state.applyCrop()
+        state.undo()
+        XCTAssertTrue(state.canRedo)
+        state.restoreOriginal()
+        XCTAssertFalse(state.canRedo)
+        state.undo()
+        XCTAssertEqual(state.cropRect, area)
+        XCTAssertTrue(state.canRedo)
+        XCTAssertTrue(state.canUndo)
+        state.undo()
+        XCTAssertTrue(state.cropRect.isFull)
+        state.redo()
+        state.redo()
+        XCTAssertEqual(state.rotationQuarterTurns, 1)
+        XCTAssertEqual(state.originalImage?.height, 170)
+        XCTAssertFalse(state.canRedo)
+    }
+
+    @MainActor
+    func testNewMaskInvalidatesCompletedAndPendingTranslation() {
+        let state = MosaicDocumentState()
+        let original = image(300, 200)
+        state.loadImage(original, fileName: "private.png")
+        for ready in [false, true] {
+            let id = state.beginTranslationPreview()
+            if ready { state.updateTranslationPreview(original, id: id) }
+            state.commitStroke(MosaicStroke(tool: .rectangle, rect: CGRect(x: 2, y: 2, width: 70, height: 15)))
+            state.updateTranslationPreview(original, id: id)
+            XCTAssertNil(state.displayedTranslation)
+            XCTAssertNil(state.translationID)
+            XCTAssertFalse(state.renderFinalImage() === original)
+        }
     }
 }

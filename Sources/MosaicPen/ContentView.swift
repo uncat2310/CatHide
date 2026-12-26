@@ -258,7 +258,7 @@ struct ContentView: View {
                     ToolbarSpacer(.fixed, placement: .navigation)
                 }
                 ToolbarItemGroup(placement: .navigation) {
-                    Button("复制图片", systemImage: "doc.on.doc") {
+                    Button("复制图片", systemImage: "square.on.square") {
                         if !state.copyToPasteboard() { state.showToast("无法复制图片，请重试") }
                     }
                     .disabled(!state.canShareCurrentPage)
@@ -282,6 +282,7 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: "square.and.arrow.up")
                             .imageScale(.large)
+                            .offset(y: -1)
                             .accessibilityLabel("导出")
                     }
                     .menuIndicator(.hidden)
@@ -313,7 +314,7 @@ struct ContentView: View {
                     Button {
                         state.restoreOriginal()
                     } label: {
-                        Label("复原", systemImage: "arrow.counterclockwise")
+                        Label("恢复原图", systemImage: "arrow.counterclockwise")
                     }
                     .disabled(!state.canRestore)
                     .help("恢复原图，可撤销" + shortcutStore.combo(for: .clearAll).hintSuffix)
@@ -334,12 +335,12 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: Feature.redact.icon)
                             .foregroundStyle(state.suggestions != nil ? Color.accentColor : Color.primary)
-                            .accessibilityLabel("识别隐私并打码")
+                            .accessibilityLabel(state.suggestions == nil ? Feature.redact.title : "取消自动打码")
                     }
                     .disabled(!state.canAutoDetect)
                     .help(state.suggestions != nil
-                          ? "取消自动识别 (Esc)"
-                          : "识别隐私信息" + shortcutStore.combo(for: .autoDetect).hintSuffix)
+                          ? "取消自动打码 (Esc)"
+                          : Feature.redact.title + shortcutStore.combo(for: .autoDetect).hintSuffix)
 
                     imageAction(.ocr)
                     imageAction(.translate)

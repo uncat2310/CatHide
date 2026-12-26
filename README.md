@@ -2,11 +2,11 @@
 
 <img src="Resources/AppIconSource.png" width="88" alt="猫猫藏藏图标">
 
-# 猫猫藏藏 CatHide 2.0.7
+# 猫猫藏藏 CatHide 2.0.8
 
 **按 F1 截图，在选区里翻译、打码、提取文字。也能截长图、录窗口和处理 PDF。**
 
-[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.7/CatHide-v2.0.7-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.7/CatHide-v2.0.7-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
+[下载 DMG](https://github.com/uncat2310/CatHide/releases/download/v2.0.8/CatHide-v2.0.8-macOS-universal.dmg) · [下载 ZIP](https://github.com/uncat2310/CatHide/releases/download/v2.0.8/CatHide-v2.0.8-macOS-universal.zip) · [更新说明与校验值](https://github.com/uncat2310/CatHide/releases/latest) · [Windows 版](https://github.com/uncat2310/CatHide-Windows)
 
 macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
@@ -17,9 +17,7 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 
 </div>
 
-**2.0.7**　工具栏、取色和文字识别面板在深浅底图上都更清晰，跟随系统的透明度与对比度辅助设置。修正快捷键提示。从长图进入精修后，可直接按 Home、End 或翻页键浏览。
-
-**2.0.6**　长图预览可直接按键复制或精修，裁剪与旋转也能撤销。加快长图旋转、局部擦除和译文排版，降低多页 PDF 导出的内存占用。
+**2.0.8**　自动打码可识别验证码和部分单位名。修正双栏标题的阅读顺序，减少带下划线的表格行被错误合并。撤销还原操作后，裁剪和旋转记录也能找回。长图识别和多页 PDF 导出更省内存。
 
 ## 从一次截图开始
 
@@ -125,7 +123,7 @@ macOS 14 及以上 · Apple Silicon 和 Intel · SwiftUI 与 AppKit
 | :---: | :---: |
 | <img src="docs/screenshots/before.png" alt="虚构聊天记录原图"> | <img src="docs/screenshots/after.png" alt="对联系方式、订单号和付款码分别打码，箭头标注重点"> |
 
-- **快速遮挡**　截图按 `A`，在本机查找电话、邮箱、姓名、地址、证件和订单编号、银行卡、条码等信息。识别中、失败或未找到内容时会暂停输出。黑块送入精修后已写进图片，想按类别挑选请先按 `⌘Z` 撤销，再按 `E`。
+- **自动打码**　截图按 `A`，在本机查找电话、邮箱、验证码、姓名、单位名、地址、证件号、订单编号、银行卡和条码。识别中、失败或未找到内容时会暂停输出。黑块送入精修后已写进图片，想按类别挑选请先按 `⌘Z` 撤销，再按 `E`。
 - **逐项确认**　在精修里按 `A`，点击框或底部类别排除误识别。预览时先确认或取消打码，再复制、贴图或导出。确认后可整批撤销。识别可能漏项，发送证件、账号或付款码前，请用不透明纯色完整遮挡并检查成图。
 - **编辑图片**　拖入图片、PDF 或文件夹，或用 `⌘V` 粘贴。每张图单独保留修改和撤销记录。网格、水滴、实心方块分别切换马赛克、模糊和纯色。按住眼睛或 `\` 对照原图。
 - **PDF**　可逐页打码或对整份文档运行本机识别。导出的 PDF 逐页栅格化，保留已应用的译文和打码，原来的可搜索文字、链接和表单不保留。也可以只导出当前页图片。

@@ -6,7 +6,7 @@ import Foundation
 // the bundled Core ML models and native barcode reader; everything runs on this Mac.
 
 public enum PrivacyKind: String, CaseIterable, Identifiable, Sendable, Codable {
-    case phone, email, id, card, address, name, birth, plate, social, number, code
+    case phone, email, id, card, otp, address, org, name, birth, plate, social, number, code
 
     public var id: String { rawValue }
 
@@ -16,6 +16,8 @@ public enum PrivacyKind: String, CaseIterable, Identifiable, Sendable, Codable {
         case .email: "邮箱"
         case .id: "证件号"
         case .card: "银行卡"
+        case .otp: "验证码"
+        case .org: "单位"
         case .address: "地址"
         case .name: "姓名"
         case .birth: "生日"
@@ -28,7 +30,7 @@ public enum PrivacyKind: String, CaseIterable, Identifiable, Sendable, Codable {
 
     /// Order of the category chips.
     public static let displayOrder: [PrivacyKind] = [
-        .phone, .address, .name, .email, .id, .birth, .card, .plate, .social, .number, .code
+        .phone, .address, .org, .name, .email, .id, .birth, .card, .otp, .plate, .social, .number, .code
     ]
 }
 
@@ -150,6 +152,12 @@ public enum SensitiveRules {
     )
 
     /// Words before the address itself: "我的地址是", "寄到", "住在".
+    private static let affiliation = Regex("^(?:中共党员|共青团员|党员|团员|群众)")
+    private static let genericSchool = Regex("^(?:这所|那所|一所|本|该|我们|你们|他们)")
+    private static let locationCheck: @Sendable (String) -> String? = { t in
+        let value = affiliation.replaceFirst(addressLead.replaceFirst(t))
+        return value.isEmpty ? nil : value
+    }
     private static let addressLead = Regex("^.*?(?:(?:地址|住址)(?:是|为|在)?[:：]?|(?:寄|送|发|邮)(?:到|往|至)|住在)|^(?:到|往|至|在)")
 
     private static let wholeChineseName = Regex("^(?:\(cnName))$")
@@ -193,6 +201,8 @@ public enum SensitiveRules {
             Rule(.id, "(?:护照(?:号码|号)?|通行证(?:号码|号)?|证件号(?:码)?|身份证(?:号码|号)?|Passport(?: No\\.?| Number)?|NRIC(?: No\\.?)?|FIN(?: No\\.?)?|IC(?: No\\.?)|ID(?: No\\.?| Number))\\s*[:：#]?\\s*([A-Z0-9][A-Z0-9 ()-]{4,}[A-Z0-9)])", i: true, group: 1),
             Rule(.card, "(?<!\\d)\\d(?:[ -]?\\d){12,18}(?!\\d)", check: { t in luhn(digits(t)) ? t : nil }),
             // Card security code and expiry after their labels.
+            Rule(.otp, #"(?:(?:短信|登录|动态)?验证码|动态口令|校验码|(?<![A-Za-z])(?:OTP|verification\s+code|one[- ]time\s+(?:code|passcode))(?:\s+is)?)\s*[:：]?\s*(\d{4,8})(?!\d)"#, i: true, group: 1),
+            Rule(.otp, #"^\s*Code\s*[:：]?\s*(\d{6})\s*$"#, i: true, group: 1),
             Rule(.card, "(?:CVV2?|CVC|安全码|验证码)\\s*[:：]?\\s*(\\d{3,4})(?!\\d)", i: true, group: 1),
             Rule(.card, "(?:Exp(?:iry|\\.)?(?: Date)?|Valid (?:Thru|Until)|有效期(?:至)?)\\s*[:：]?\\s*(\\d{2}\\s*/\\s*\\d{2,4})", i: true, group: 1),
             // Date of birth after its label.
@@ -259,6 +269,10 @@ public enum SensitiveRules {
                 let v = addressLead.replaceFirst(t)
                 return v.isEmpty ? nil : v
             }),
+            // Keep organization names and regional addresses in sync with quick capture.
+            Rule(.org, "[\(cjk)]{2,24}?(?:省|市|县|区|镇|乡)[\(cjk)]{0,32}?(?:中心小学|小学|中学|学校|大学|学院|幼儿园|医院|卫生院|公司|集团|工厂|银行|政府|委员会|派出所|事务所)", check: locationCheck),
+            Rule(.org, "(?<![\(cjk)])[\(cjk)]{2,6}(?:大学|学院|中学|小学)(?![\(cjk)]{0,2}(?:毕业|考试|招生|教育|课程))", check: { genericSchool.test($0) ? nil : $0 }),
+            Rule(.address, "[\(cjk)]{2,3}(?:省|市)[\(cjk)]{1,6}?(?:市|县|区)(?:[\(cjk)]{1,6}?(?:镇|乡|街道))?", check: locationCheck),
             // Street and building without the city: 示例路188号…, 7栋2单元1203室.
             Rule(.address, "[\(cjk)]{2,}(?:路|街|大道|大街|巷|弄|胡同)\\d+(?:号|弄)[\(cjk)A-Za-z0-9#\\-]*", check: { t in
                 let v = addressLead.replaceFirst(t)

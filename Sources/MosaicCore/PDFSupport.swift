@@ -168,23 +168,32 @@ public enum PDFSupport {
                 throw MosaicRenderError.failedToEncodeImage
             }
             defer { ctx.closePDF() }
-            for start in stride(from: 0, to: count, by: 2) {
+            // Encode one page ahead while the caller prepares the next page.
+            // Only this thread touches PDFKit or writes into the PDF context.
+            var writePending: (() -> Void)?
+            defer { autoreleasepool { writePending?() } }
+            for index in 0..<count {
                 try autoreleasepool {
-                    let batch = try (start..<min(start + 2, count)).map(pageAt)
-                    let encoded = OSAllocatedUnfairLock(initialState: batch.map(\.image))
-                    DispatchQueue.concurrentPerform(iterations: batch.count) { i in
+                    let (page, size) = try pageAt(index)
+                    guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+                        throw MosaicRenderError.failedToEncodeImage
+                    }
+                    let result = OSAllocatedUnfairLock(initialState: page)
+                    let ready = DispatchGroup()
+                    DispatchQueue.global(qos: .userInitiated).async(group: ready) {
                         autoreleasepool {
-                            if let jpeg = jpegImage(batch[i].image, quality: jpegQuality) {
-                                encoded.withLock { $0[i] = jpeg }
+                            if let jpeg = jpegImage(page, quality: jpegQuality) {
+                                result.withLock { $0 = jpeg }
                             }
                         }
                     }
-                    for (i, image) in encoded.withLock({ $0 }).enumerated() {
-                        var box = CGRect(origin: .zero, size: batch[i].size)
-                        guard !box.isEmpty, !box.isInfinite else { throw MosaicRenderError.failedToEncodeImage }
+                    writePending?()
+                    writePending = {
+                        ready.wait()
+                        var box = CGRect(origin: .zero, size: size)
                         ctx.beginPage(mediaBox: &box)
                         ctx.interpolationQuality = .high
-                        ctx.draw(image, in: box)
+                        ctx.draw(result.withLock { $0 }, in: box)
                         ctx.endPage()
                     }
                 }

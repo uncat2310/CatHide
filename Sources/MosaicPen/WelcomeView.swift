@@ -25,10 +25,10 @@ struct WelcomeView: View {
                     .frame(width: 62, height: 62).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 8) {
                     Text("欢迎使用猫猫藏藏").font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    HStack(spacing: 14) {
+                    HStack(spacing: 10) {
                         Text("框选后").foregroundStyle(.secondary)
-                        tip("打码", redact)
-                        tip("识别", ocr)
+                        tip(Feature.redact.title, redact)
+                        tip(Feature.ocr.title, ocr)
                         tip("翻译", translate)
                         tip("精修", edit)
                     }

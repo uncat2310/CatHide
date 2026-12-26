@@ -38,7 +38,8 @@ final class ExamTicketTests: XCTestCase {
         ], width: 2000, lineHeight: 44)
         let found = try SensitiveDetector.detect(in: image)
         XCTAssertFalse(found.contains { $0.text.contains("笔") }, "\(found)")
-        XCTAssertEqual(Set(found.map(\.kind)), [.name, .id, .number, .phone])
+        XCTAssertEqual(Set(found.map(\.kind)), [.name, .id, .number, .phone, .org])
+        XCTAssertEqual(found.filter { $0.kind == .org }.map(\.text), ["长沙市望城区长郡月亮岛学校"])
         for a in found {
             for b in found where a.id < b.id {
                 XCTAssertFalse(a.rect.intersects(b.rect), "\(a.text) overlaps \(b.text)")

@@ -29,10 +29,7 @@ public struct RecognizedPage: Codable, Sendable {
         func read(_ image: CGImage) throws -> [OCRRun] {
             try lock.withLock {
                 if let engine { return try engine.recognize(image) }
-                guard let folder = Bundle.module.url(forResource: "OCRModels", withExtension: nil) else {
-                    throw CocoaError(.fileNoSuchFile)
-                }
-                let loaded = try LocalOCR(directory: folder)
+                let loaded = try LocalOCR()
                 engine = loaded
                 return try loaded.recognize(image)
             }
@@ -192,6 +189,27 @@ public struct RecognizedPage: Codable, Sendable {
         }
     }
 
+    /// A clipped row can be shorter than half of the full row, so indexing
+    /// just the centre would miss it. Include every band its pixels touch.
+    private struct TileIndex {
+        private var bands = [Int: [Int]]()
+
+        private func range(_ r: CGRect) -> ClosedRange<Int> {
+            (Int(r.minY) >> 5)...(Int(r.maxY) >> 5)
+        }
+
+        mutating func add(_ i: Int, _ r: CGRect) {
+            for band in range(r) { bands[band, default: []].append(i) }
+        }
+
+        func first(in r: CGRect, where match: (Int) -> Bool) -> Int? {
+            for band in range(r) {
+                if let i = bands[band]?.first(where: match) { return i }
+            }
+            return nil
+        }
+    }
+
     /// Keep both the transport and model working set bounded on long images.
     /// Only overlap the scan, never duplicate a row at a join.
     static func scan(_ image: CGImage, job: OCRJob,
@@ -199,23 +217,57 @@ public struct RecognizedPage: Codable, Sendable {
         let w = CGFloat(image.width), h = CGFloat(image.height)
         let tiles = SensitiveDetector.tiles(width: w, height: h)
         var result = Self()
+        var textIndex = TileIndex(), maskIndex = TileIndex()
+        var readings: [(tile: Int, margin: CGFloat)] = []
         var columnCount = 0, compatible = true
-        for slice in tiles {
+        for (number, slice) in tiles.enumerated() {
             try autoreleasepool {
                 guard let part = tiles.count == 1 ? image : image.cropping(to: slice) else { throw CocoaError(.fileReadUnknown) }
                 let page = try tile(part, job)
+                // Reject corrupt helper output before indexing coordinates or
+                // presenting an incomplete set of privacy suggestions.
+                func valid(_ r: CGRect) -> Bool {
+                    r.size.width > 0 && r.size.height > 0 && r.origin.x >= -1 && r.origin.y >= -1
+                        && r.origin.x + r.size.width <= slice.width + 1 && r.origin.y + r.size.height <= slice.height + 1
+                }
+                guard page.lines.allSatisfy({ valid($0.rect) }), page.masks.allSatisfy({ valid($0.rect) }) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
                 if tiles.count == 1 { result = page; return }
                 let dx = slice.minX, dy = h - slice.maxY
-                let overlap = CGRect(x: dx, y: dy, width: slice.width, height: slice.height)
-                let oldLines = result.lines.filter { overlap.intersects($0.rect) }
                 for entry in page.lines {
                     let rect = entry.rect.offsetBy(dx: dx, dy: dy)
-                    if oldLines.contains(where: { $0.rect.contains(CGPoint(x: rect.midX, y: rect.midY)) }) { continue }
-                    result.lines.append(Line(text: entry.text, rect: rect))
+                    // Only artificial edges can truncate a line. Keep a lone
+                    // reading even at an edge, and never merge within a tile.
+                    var margin = max(4, rect.height * 0.5)
+                    if dx > 0 { margin = min(margin, entry.rect.minX) }
+                    if dy > 0 { margin = min(margin, entry.rect.minY) }
+                    if slice.maxX < w { margin = min(margin, slice.width - entry.rect.maxX) }
+                    if slice.minY > 0 { margin = min(margin, slice.height - entry.rect.maxY) }
+                    let line = Line(text: entry.text, rect: rect)
+                    if let i = textIndex.first(in: rect, where: { i in
+                        guard readings[i].tile != number else { return false }
+                        let old = result.lines[i].rect
+                        let shared = old.intersection(rect)
+                        return shared.width > 0.68 * min(old.width, rect.width)
+                            && shared.height > 0.68 * min(old.height, rect.height)
+                    }) {
+                        guard margin > readings[i].margin else { continue }
+                        result.lines[i] = line
+                        readings[i] = (number, margin)
+                        textIndex.add(i, rect)
+                    } else {
+                        textIndex.add(result.lines.count, rect)
+                        readings.append((number, margin))
+                        result.lines.append(line)
+                    }
                 }
                 for item in page.masks {
                     let rect = item.rect.offsetBy(dx: dx, dy: dy)
-                    if result.masks.contains(where: { $0.kind == item.kind && $0.rect.contains(rect) }) { continue }
+                    if maskIndex.first(in: rect, where: {
+                        result.masks[$0].kind == item.kind && result.masks[$0].rect.contains(rect)
+                    }) != nil { continue }
+                    maskIndex.add(result.masks.count, rect)
                     result.masks.append(PrivacySuggestion(id: result.masks.count, kind: item.kind, text: item.text, rect: rect))
                 }
                 for code in page.codes where !result.codes.contains(code) { result.codes.append(code) }

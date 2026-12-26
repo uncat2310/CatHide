@@ -15,11 +15,11 @@ enum Feature: String, CaseIterable {
     var key: String { UserDefaults.standard.string(forKey: "capture.key." + rawValue) ?? rawValue }
     var title: String {
         switch self {
-        case .redact: "快捷打码"
-        case .ocr: "识别文字与表格"
-        case .translate: "原位翻译"
-        case .palette: "取色与配色"
-        case .pin: "贴到屏幕"
+        case .redact: AppShortcutAction.autoDetect.title
+        case .ocr: AppShortcutAction.extractText.title
+        case .translate: AppShortcutAction.translateImage.title
+        case .palette: AppShortcutAction.pickColors.title
+        case .pin: "贴图"
         case .scroll: "长截图"
         case .record: "录屏"
         case .edit: "精修"
@@ -56,16 +56,7 @@ extension Feature {
         default: nil
         }
     }
-    fileprivate var compactTitle: String {
-        switch self {
-        case .redact: "自动打码"
-        case .ocr: "识别文字"
-        case .translate: "翻译"
-        case .palette: "取色"
-        case .pin: "贴图"
-        default: title
-        }
-    }
+    fileprivate var compactTitle: String { self == .translate ? "翻译" : title }
 }
 
 struct FeatureSettings: View {
@@ -180,7 +171,7 @@ struct FeatureSettings: View {
                 message = "已用于" + other.compactTitle
                 return nil
             }
-            if let tool = ["b": "画笔", "v": "箭头", "m": "马赛克", "x": "橡皮擦"][key] {
+            if let tool = ["b": "画笔", "v": "箭头", "m": "打码笔", "x": "橡皮擦"][key] {
                 message = "已用于" + tool
                 return nil
             }

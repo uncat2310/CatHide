@@ -23,7 +23,10 @@ final class LocalOCR {
     private let reader: Reader
     private var korean: Reader?
 
-    init(directory: URL) throws {
+    init() throws {
+        guard let directory = Bundle.module.url(forResource: "OCRModels", withExtension: nil) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
         self.directory = directory
         detector = try Self.load("det", from: directory)
         reader = try Reader("rec", from: directory)
@@ -48,8 +51,9 @@ final class LocalOCR {
             guard alphabet.count == (name == "ko" ? 11947 : 18710) else { throw CocoaError(.fileReadCorruptFile) }
         }
 
-        func decode(_ input: MLFeatureProvider, box: OCRBox, ratio: CGFloat) throws -> OCRRun? {
-            let result = try model.prediction(from: input)
+        func decode(_ row: Row, prediction: MLFeatureProvider? = nil) throws -> OCRRun? {
+            let box = row.box, ratio = row.ratio
+            let result = try prediction ?? model.prediction(from: row.data)
             guard let indices = result.featureValue(for: "indices")?.multiArrayValue,
                   let scores = result.featureValue(for: "scores")?.multiArrayValue,
                   indices.count == scores.count, indices.count > 0 else { throw CocoaError(.fileReadCorruptFile) }
@@ -97,17 +101,26 @@ final class LocalOCR {
         }
     }
 
-    func read(_ image: CGImage, region: OCRBox, checkKorean: Bool = true) throws -> OCRRun? {
+    private struct Row {
+        let data: MLFeatureProvider
+        let box: OCRBox
+        let ratio: CGFloat
+    }
+
+    private func prepare(_ image: CGImage, region: OCRBox) throws -> Row? {
         let box = region.readingDirection
         guard box.width > 0, box.height > 0 else { return nil }
         let width = min(2048, max(1, Int(ceil(48 * box.width / box.height))))
         let stride = max(320, ((width + 31) / 32) * 32)
         let data = try input(image, region: box, width: width, height: 48, stride: stride)
-        let ratio = CGFloat(stride) / CGFloat(width)
-        let primary = try reader.decode(data, box: box, ratio: ratio)
-        if checkKorean && (primary?.score ?? 0) < 0.93 {
+        return Row(data: data, box: box, ratio: CGFloat(stride) / CGFloat(width))
+    }
+
+    private func read(_ row: Row, prediction: MLFeatureProvider?) throws -> OCRRun? {
+        let primary = try reader.decode(row, prediction: prediction)
+        if (primary?.score ?? 0) < 0.93 {
             if korean == nil { korean = try Reader("ko", from: directory) }
-            if let other = try korean?.decode(data, box: box, ratio: ratio),
+            if let other = try korean?.decode(row),
                other.score >= 0.5, other.score > primary?.score ?? 0 {
                 let hangul = other.text.unicodeScalars.filter { (0xAC00...0xD7AF).contains($0.value) }.count
                 if hangul * 10 >= 4 * max(1, other.text.filter({ $0.isLetter || $0.isNumber }).count) { return other }
@@ -116,15 +129,25 @@ final class LocalOCR {
         return primary
     }
 
-    func recognize(_ image: CGImage) throws -> [OCRRun] {
+    func recognize(_ image: CGImage, batchSize: Int = 4) throws -> [OCRRun] {
         let boxes = try autoreleasepool { try locate(in: image) }
-        return try boxes.compactMap { box in
+        // Bound both the lifetime and count of model inputs, including 2048 px
+        // wide headers. Some runtimes require single predictions for mixed shapes.
+        let limit = min(4, max(1, batchSize))
+        var runs: [OCRRun] = []
+        for start in stride(from: 0, to: boxes.count, by: limit) {
             try Task.checkCancellation()
-            return try autoreleasepool {
-                guard let line = try read(image, region: box), line.score >= 0.5 else { return nil }
-                return line
+            try autoreleasepool {
+                let rows = try boxes[start..<min(start + limit, boxes.count)].compactMap { try prepare(image, region: $0) }
+                let batch = rows.count < 2 ? nil : try? reader.model.predictions(fromBatch: MLArrayBatchProvider(array: rows.map(\.data)))
+                for (i, row) in rows.enumerated() {
+                    try Task.checkCancellation()
+                    let output = batch?.count == rows.count ? batch?.features(at: i) : nil
+                    if let line = try read(row, prediction: output), line.score >= 0.5 { runs.append(line) }
+                }
             }
         }
+        return runs
     }
 
     /// Draw the oriented crop directly at the model size. Core Graphics

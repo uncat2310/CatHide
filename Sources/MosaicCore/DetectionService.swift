@@ -56,9 +56,11 @@ public final class DetectionService: @unchecked Sendable {
                 queue.async {
                     self.cancelRelease()
                     do {
+                        var tileIndex = 0
                         let page = try RecognizedPage.scan(image, job: job) { tile, operation in
                             try cancelled.check()
-                            return try self.scanTile(tile, job: operation)
+                            defer { tileIndex += 1 }
+                            return try self.scanTile(tile, job: operation, index: tileIndex)
                         }
                         try cancelled.check()
                         continuation.resume(returning: page)
@@ -77,12 +79,12 @@ public final class DetectionService: @unchecked Sendable {
         }
     }
 
-    private func scanTile(_ image: CGImage, job: OCRJob) throws -> RecognizedPage {
+    private func scanTile(_ image: CGImage, job: OCRJob, index: Int) throws -> RecognizedPage {
         guard runningHelper() != nil, let toHelper, let fromHelper else {
             return try RecognizedPage.local(image, job: job)
         }
         do {
-            let request = try OCRWire.request(for: image, job: job)
+            let request = try OCRWire.request(for: image, job: job, tileIndex: index)
             try toHelper.write(contentsOf: request)
             guard let reply = OCRWire.readResponse(from: fromHelper) else { throw CocoaError(.fileReadCorruptFile) }
             return reply
@@ -93,8 +95,10 @@ public final class DetectionService: @unchecked Sendable {
     }
 
     private func runningHelper() -> Process? {
-        if let process, process.isRunning { return process }
-        stopHelper()
+        if let process {
+            if process.isRunning { return process }
+            stopHelper()
+        }
         guard let url = helperURL else { return nil }
         let p = Process()
         p.executableURL = url
@@ -137,13 +141,19 @@ public enum OCRWire {
     private static let magic: UInt32 = 0x43415432
     private static let header = 16
     private static let limit = 2400
+    // High byte of the job word. Larger pages still run in full, uncached
+    // after this prefix. A single tile retains the original wire format.
+    // 32 small entries cover tall screenshots such as a 720 × 18,040 page
+    // (15 tiles). The glyph and reply budgets below apply to the whole page.
+    static let cacheSlots = 32
 
-    public static func request(for image: CGImage, job: OCRJob = .privacy) throws -> Data {
+    public static func request(for image: CGImage, job: OCRJob = .privacy, tileIndex: Int = 0) throws -> Data {
         let w = image.width, h = image.height
         guard (1...limit).contains(w), (1...limit).contains(h) else { throw CocoaError(.fileReadTooLarge) }
         var data = Data(count: header + w * h * 4)
         try data.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
-            for (i, word) in [magic, job.rawValue, UInt32(w), UInt32(h)].enumerated() {
+            let slot = UInt32(clamping: min(tileIndex, cacheSlots))
+            for (i, word) in [magic, job.rawValue | (slot << 24), UInt32(w), UInt32(h)].enumerated() {
                 raw.storeBytes(of: word.littleEndian, toByteOffset: 4 * i, as: UInt32.self)
             }
             guard let base = raw.baseAddress,
@@ -156,9 +166,10 @@ public enum OCRWire {
         return data
     }
 
-    private static func readTile(from handle: FileHandle) -> (image: CGImage, job: OCRJob, pixels: Data)? {
-        guard let data = readExactly(header, from: handle), value(data, 0) == magic,
-              let job = OCRJob(rawValue: value(data, 4)) else { return nil }
+    private static func readTile(from handle: FileHandle) -> (image: CGImage, job: OCRJob, pixels: Data, slot: Int)? {
+        guard let data = readExactly(header, from: handle), value(data, 0) == magic else { return nil }
+        let word = value(data, 4), slot = Int(word >> 24)
+        guard slot <= cacheSlots, let job = OCRJob(rawValue: word & 0x00ff_ffff) else { return nil }
         let w = Int(value(data, 8)), h = Int(value(data, 12))
         guard (1...limit).contains(w), (1...limit).contains(h),
               let pixels = readExactly(w * h * 4, from: handle),
@@ -168,7 +179,7 @@ public enum OCRWire {
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return nil }
-        return (image, job, pixels)
+        return (image, job, pixels, slot)
     }
 
     public static func readRequest(from handle: FileHandle) -> (image: CGImage, job: OCRJob)? {
@@ -176,34 +187,46 @@ public enum OCRWire {
         return (tile.image, tile.job)
     }
 
-    /// Owned by the disposable helper. Only the last tile's text and small
-    /// replies survive a request. Never retain the pixels, even on a hit.
+    /// Owned by the disposable helper. Share one bounded budget across the
+    /// last page's tiles, with no saved pixels or files.
     public struct Worker {
         private struct Identity: Equatable {
             let width, height: Int
             let digest: SHA256.Digest
         }
-        private var identity: Identity?
-        private var lines: [OCRRun]?
-        private var replies: [OCRJob: Data] = [:]
+        private struct Entry {
+            let key: Identity
+            var lines: [OCRRun]?
+            var glyphs = 0
+            var replies: [OCRJob: Data] = [:]
+        }
+        private var entries: [Entry] = []
 
         public init() {}
 
         public mutating func readAnswer(from handle: FileHandle) throws -> Data? {
-            guard let (image, job, pixels) = readTile(from: handle) else { return nil }
+            guard let (image, job, pixels, slot) = readTile(from: handle) else { return nil }
+            guard slot < cacheSlots, slot <= entries.count else { return try OCRWire.answer((image, job)) }
             // All wire images have the same RGBA8 format and color space.
             let key = Identity(width: image.width, height: image.height, digest: SHA256.hash(data: pixels))
-            if key != identity {
-                lines = nil
-                replies.removeAll(keepingCapacity: true)
-                identity = key
-            } else if let answer = replies[job] {
+            if slot == entries.count || entries[slot].key != key {
+                entries.removeSubrange(slot...)
+                entries.append(Entry(key: key))
+            } else if let answer = entries[slot].replies[job] {
                 return answer
             }
-            let runs = try lines ?? RecognizedPage.recognize(image)
-            if runs.count <= 512, runs.reduce(0, { $0 + $1.glyphs.count }) <= 16_384 { lines = runs }
+            let runs = try entries[slot].lines ?? RecognizedPage.recognize(image)
+            if entries[slot].lines == nil, entries.reduce(runs.count, { $0 + ($1.lines?.count ?? 0) }) <= 512 {
+                let glyphs = runs.reduce(0) { $0 + $1.glyphs.count }
+                if entries.reduce(glyphs, { $0 + $1.glyphs }) <= 16_384 {
+                    entries[slot].lines = runs
+                    entries[slot].glyphs = glyphs
+                }
+            }
             let answer = try response(RecognizedPage.assemble(image, job: job, runs: runs))
-            if answer.count <= 256 * 1024 { replies[job] = answer }
+            if entries.reduce(answer.count, { $0 + ($1.replies[job]?.count ?? 0) }) <= 256 * 1024 {
+                entries[slot].replies[job] = answer
+            }
             return answer
         }
     }
