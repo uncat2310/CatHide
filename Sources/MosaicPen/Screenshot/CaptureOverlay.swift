@@ -1910,7 +1910,7 @@ struct SpanningPreview: View {
                         Feature.pin.open(output ?? image, scale: scale)
                     } label: { Feature.pin.label }
                     .labelStyle(.iconOnly)
-                    OutputButtons(scale: scale) { output ?? image }
+                    OutputButtons(scale: scale) { _ in output ?? image }
                 }.disabled((tool == .translate || tool == .redact) && output == nil)
             }.padding(10).floatingGlassCapsule()
         }.padding()

@@ -287,21 +287,22 @@ struct FeatureSettings: View {
 }
 
 struct OutputButtons: View {
+    enum Destination { case editor, export }
     let scale: CGFloat
     var isScrollCapture = false
-    let render: () -> CGImage?
+    let render: (Destination) -> CGImage?
     @State private var copied = false
     var body: some View {
         HStack {
             Button("精修", systemImage: "slider.horizontal.3") {
-                if let image = render() {
+                if let image = render(.editor) {
                     AppDelegate.openInEditor(image, fileName: ScreenshotOutput.defaultFileName(), isScrollCapture: isScrollCapture)
                 }
             }.buttonStyle(ToolButtonStyle(text: true)).keyboardShortcut("e", modifiers: []).help("进入精修 (E)")
-            Button("保存", systemImage: "square.and.arrow.down") { if let image = render() { ScreenshotController.shared.save(image, scale: scale) } }
+            Button("保存", systemImage: "square.and.arrow.down") { if let image = render(.export) { ScreenshotController.shared.save(image, scale: scale) } }
                 .buttonStyle(ToolButtonStyle(text: true)).keyboardShortcut("s").help("保存图片 (⌘S)")
             Button(copied ? "已复制" : "复制图片") {
-                if let image = render() { copied = ScreenshotOutput.copy(image, scale: scale) }
+                if let image = render(.export) { copied = ScreenshotOutput.copy(image, scale: scale) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
             }.buttonStyle(ToolButtonStyle(primary: true, text: true))
                 .keyboardShortcut(.defaultAction).help("复制图片 (↩)")

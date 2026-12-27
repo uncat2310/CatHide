@@ -14,12 +14,24 @@ enum Raster {
         draw(ctx)
         return ctx.makeImage()
     }
-    static func trim(_ image: CGImage, _ edit: Trim) -> CGImage? {
+    static func trim(_ image: CGImage, _ edit: Trim, forEditor: Bool = false) -> CGImage? {
         let w = edit.right - edit.left
         let bands = edit.bands
         if bands.count == 1, let band = bands.first {
             if edit.left == 0, w == image.width, band == 0..<image.height { return image }
-            return image.cropping(to: CGRect(x: edit.left, y: band.lowerBound, width: w, height: band.count))
+            let rect = CGRect(x: edit.left, y: band.lowerBound, width: w, height: band.count)
+            guard let part = image.cropping(to: rect) else { return nil }
+            // A crop retains the entire scroll buffer. Only detach long-lived editor
+            // crops when at least half and 8 MiB are saved. Bound the one-time copy.
+            let original = image.width * image.height
+            let kept = part.width * part.height
+            let mibPixels = 1024 * 1024 / 4  // ScrollBuffer stores RGBA8.
+            guard forEditor, kept <= original / 2, original - kept >= 8 * mibPixels,
+                  kept <= 48 * mibPixels else { return part }
+            return make(part.width, part.height) { context in
+                context.setBlendMode(.copy)
+                context.draw(part, in: CGRect(origin: .zero, size: rect.size))
+            } ?? part
         }
         let height = bands.reduce(0) { $0 + $1.count }
         return make(w, height) { ctx in
@@ -334,7 +346,9 @@ struct LongEditor: View {
                     Button("原图") { commit(Trim(width: image.width, height: image.height)) }
                 }.menuStyle(.borderlessButton).fixedSize()
                 ToolDivider()
-                OutputButtons(scale: scale, isScrollCapture: true) { Raster.trim(image, trim) }
+                OutputButtons(scale: scale, isScrollCapture: true) { destination in
+                    Raster.trim(image, trim, forEditor: destination == .editor)
+                }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .floatingGlassCapsule().padding(10)
